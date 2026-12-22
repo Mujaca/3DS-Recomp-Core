@@ -1,0 +1,72 @@
+# --- Urheberrechtlich geschuetzt: NIE ins Repo ---
+# Spielabbilder
+*.3ds
+*.3ds.*
+*.cci
+*.cia
+*.cxi
+*.cfa
+*.app
+*.ncch
+*.romfs
+*.exefs
+
+# Schluessel / Konsolendaten
+*keys*.txt
+boot9*.bin
+boot11*.bin
+seeddb.bin
+movable.sed
+
+# Extrahierte Spieldaten und alles, was daraus erzeugt wird
+# (auch der uebersetzte C-Code und die fertige .exe enthalten Spielcode!)
+/out/
+/build/
+/game/
+/generated/
+/dump/
+*.bin
+*.bcstm
+*.bcsar
+*.bcsdr
+*.csid
+*.moflex
+*.shbin
+*.icn
+*.bnr
+*.fa
+*.scr
+savedata/
+
+# Mods koennen Spielinhalte enthalten
+/mods/
+
+# Speicherabbilder, Spuren, Bildschirmfotos aus dem Spiel
+*.dmp
+*.trace
+*.ctrt
+/screenshots/
+/reports/local/
+
+# Ghidra / IDA
+*.gpr
+*.rep/
+*.idb
+*.i64
+
+# --- Lokale Werkzeug- und Build-Reste ---
+/scratch/
+.zigcache/
+__pycache__/
+*.pyc
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+.venv/
+.vscode/
+.claude/settings.local.json
+
+# Testausgaben
+/tools/out/
