@@ -23,13 +23,15 @@ static int g_touch_x = 0, g_touch_y = 240, g_touch_w = 320, g_touch_h = 240;
 static int g_has_touch_rect = 0;
 static int g_xinput_enabled = 1;
 static int g_layout = WIN_LAYOUT_STACKED;
-static WinPip g_pip = { 35, WIN_PIP_TOP_RIGHT, 6, 100 };
+static WinPip g_pip = { 35, WIN_PIP_TOP_RIGHT, 6, 100, 1 };
 static const char *const k_pip_pos[WIN_PIP_POS_N] = {
     "top-right", "bottom-right", "bottom", "bottom-left", "top-left", "top"
 };
 enum { PIP_SMALL, PIP_BIG, PIP_HIDDEN, PIP_STATES };
 #define PIP_BIG_SIZE 80
-static int g_pip_state = PIP_SMALL;
+static int g_pip_state = PIP_SMALL;    /* von Hand gewaehlt */
+static int g_pip_want = 0;             /* das Spiel braucht ihn (win_pip_wanted) */
+static int g_pip_override = 0;         /* dabei von Hand wieder klein */
 static int g_menu_view = 0;
 static double g_wscale = 2.0;         /* [display] window_scale: Fensterpixel je Kanvaspixel */
 static int g_full_ini = 0;            /* [display] fullscreen = 1 */
@@ -131,6 +133,8 @@ static void write_default_config(const char *path) {
           "pip_pos = top-right\n"
           "pip_margin = 6\n"
           "pip_opacity = 100\n"
+          "# 1 = in Menues des Spiels von selbst gross\n"
+          "pip_auto = 1\n"
           "# Fenstergroesse als Vielfaches der nativen Groesse, Vollbild 0/1.\n"
           "window_scale = 2\n"
           "fullscreen = 0\n"
@@ -277,6 +281,7 @@ static WinPip pip_clamp(WinPip v) {
     v.pos = clampi(v.pos, 0, WIN_PIP_POS_N - 1);
     v.margin = clampi(v.margin, 0, 40);
     v.opacity = clampi(v.opacity, 20, 100);
+    v.autobig = v.autobig != 0;
     return v;
 }
 
@@ -328,6 +333,8 @@ static void load_config(void) {
                 g_pip.margin = atoi(val);
             } else if (ieq(section, "display") && ieq(key, "pip_opacity")) {
                 g_pip.opacity = atoi(val);
+            } else if (ieq(section, "display") && ieq(key, "pip_auto")) {
+                g_pip.autobig = atoi(val);
             } else if (ieq(section, "display") && ieq(key, "pip_pos")) {
                 int k;
                 for (k = 0; k < WIN_PIP_POS_N; k++)
@@ -992,11 +999,13 @@ static void setup_views(void) {
         pane_add_view(&g_pane[0], bx, by, bw, bh, g_w, g_h / 2 - bh * s, s);
     } else if (g_layout == WIN_LAYOUT_PIP) {
         pane_add_view(&g_pane[0], 0, 0, g_w, g_h / 2, 0, 0, 1);
-        if (g_pip_state != PIP_HIDDEN || g_menu_view) {
+        const int state = !g_pip_want || !g_pip.autobig ? g_pip_state
+                        : g_pip_override ? PIP_SMALL : PIP_BIG;
+        if (state != PIP_HIDDEN || g_menu_view) {
             WinPip q = g_pip;
             double lx, ly, s;
             WinView *v;
-            if (g_pip_state == PIP_BIG && !g_menu_view) {
+            if (state == PIP_BIG && !g_menu_view) {
                 if (q.size < PIP_BIG_SIZE) q.size = PIP_BIG_SIZE;
                 q.opacity = 100;
             }
@@ -1080,6 +1089,12 @@ static void pane_destroy(WinPane *p) {
     if (g_detach_fn) g_detach_fn(h);
     memset(p, 0, sizeof(*p));
     DestroyWindow(h);
+    /* Das Loslassen einer noch gedrueckten Taste ginge mit dem Fenster
+       verloren, sie bliebe sonst fuer immer unten. */
+    AcquireSRWLockExclusive(&g_in_srw);
+    memset(g_key_down, 0, sizeof(g_key_down));
+    g_mouse_down = 0;
+    ReleaseSRWLockExclusive(&g_in_srw);
 }
 
 /* Zweites Fenster (Touchscreen) unter dem ersten anlegen. */
@@ -1114,14 +1129,31 @@ void win_set_pip(WinPip v) {
     SAVE(size, "pip_size")
     SAVE(margin, "pip_margin")
     SAVE(opacity, "pip_opacity")
+    SAVE(autobig, "pip_auto")
 #undef SAVE
     if (v.pos != old.pos) win_config_set("display", "pip_pos", k_pip_pos[v.pos]);
 }
 
 void win_pip_cycle(void) {
     if (g_layout != WIN_LAYOUT_PIP) return;
-    g_pip_state = (g_pip_state + 1) % PIP_STATES;
+    if (g_pip_want && g_pip.autobig) g_pip_override = !g_pip_override;
+    else g_pip_state = (g_pip_state + 1) % PIP_STATES;
     views_changed();
+}
+
+void win_pip_wanted(int on) {
+    /* Wechsel erst, wenn er einige Bilder lang gilt: beim Auf- und Zugehen
+       von Menues und beim Blaettern dazwischen soll nichts zucken. */
+    static int count;
+    on = on != 0;
+    if (on == g_pip_want) {
+        count = 0;
+    } else if (++count >= (on ? 4 : 12)) {
+        g_pip_want = on;
+        g_pip_override = 0;
+        count = 0;
+        if (g_layout == WIN_LAYOUT_PIP) views_changed();
+    }
 }
 
 void win_set_menu_view(int on) {

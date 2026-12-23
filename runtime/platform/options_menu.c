@@ -20,7 +20,7 @@ static const Txt k_tabs[TAB_N] = {
 
 enum {
     R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FPS,
-    R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA,
+    R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
     R_VOLUME, R_LANG, R_PAD, R_N
 };
 static const struct { int tab; Txt name, help; } k_rows[R_N] = {
@@ -46,6 +46,8 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"0 = direkt am Bildrand", L"0 = right at the edge" } },
     { TAB_TOUCH, { L"Deckkraft", L"Opacity" },
       { L"Weniger = das Hauptbild scheint durch", L"Less = the main screen shines through" } },
+    { TAB_TOUCH, { L"In Men\u00fcs gro\u00df", L"Enlarge in menus" },
+      { L"Wird von selbst gro\u00df und wieder klein", L"Grows and shrinks on its own" } },
     { TAB_GAME, { L"Lautst\u00e4rke", L"Volume" },
       { L"Lautst\u00e4rke des ganzen Spiels", L"Volume of the whole game" } },
     { TAB_GAME, { L"Sprache", L"Language" },
@@ -146,7 +148,7 @@ static int row_enabled(int id)
     if (id == R_RES) return hwp_active();
     if (id == R_FILTER) return hwp_active() && hw_scale() > 1;
     if (id == R_SIZE) return !win_fullscreen();
-    if (id >= R_PIP_SIZE && id <= R_PIP_ALPHA) return win_layout() == WIN_LAYOUT_PIP;
+    if (id >= R_PIP_SIZE && id <= R_PIP_AUTO) return win_layout() == WIN_LAYOUT_PIP;
     return 1;
 }
 
@@ -185,6 +187,7 @@ static void row_value(int id, wchar_t *out, size_t n)
         case R_PIP_POS: swprintf(out, n, L"%ls", tr(&k_pip_pos[win_pip().pos])); break;
         case R_PIP_MARGIN: swprintf(out, n, L"%d", win_pip().margin); break;
         case R_PIP_ALPHA: swprintf(out, n, L"%d %%", win_pip().opacity); break;
+        case R_PIP_AUTO: swprintf(out, n, L"%ls", tr(win_pip().autobig ? &k_on : &k_off)); break;
         case R_VOLUME: swprintf(out, n, L"%d %%", host_audio_volume()); break;
         case R_LANG: swprintf(out, n, L"%ls", k_lang[lang_index()].name); break;
         case R_PAD: swprintf(out, n, L"%ls", tr(win_gamepad() ? &k_on : &k_off)); break;
@@ -238,6 +241,7 @@ static void row_step(int id, int dir)
             break;
         case R_PIP_MARGIN: pip.margin += 2 * dir; win_set_pip(pip); break;
         case R_PIP_ALPHA: pip.opacity += 10 * dir; win_set_pip(pip); break;
+        case R_PIP_AUTO: pip.autobig = !pip.autobig; win_set_pip(pip); break;
         case R_RES:
             i = (hw_scale() - 1 + dir + 4) % 4 + 1;
             hwp_set_scale(i);
@@ -543,8 +547,8 @@ const uint8_t *opt_image(unsigned *serial)
     else if (g_open) {
         int w = 0, h = 0;
         win_client_size(&w, &h);
-        n += snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d ", win_pip().size,
-                      win_pip().pos, win_pip().margin, win_pip().opacity);
+        n += snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d ", win_pip().size,
+                      win_pip().pos, win_pip().margin, win_pip().opacity, win_pip().autobig);
         snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d %d %d %d %d %d", w, h,
                  win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter(),
                  win_fps_overlay(), host_audio_volume(), g_lang, win_gamepad());

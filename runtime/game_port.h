@@ -17,6 +17,11 @@ void game_port_init(void);
  * unteren Bildschirms. */
 int game_port_options_button(const uint8_t *mem, float *cx, float *cy);
 
+/* Vom Spiel-Port bereitgestellt, gleich danach im selben Thread gerufen:
+ * 1, solange das Spiel den unteren Bildschirm braucht (Menue, Auswahl). In der
+ * Anordnung pip ist er dann gross. */
+int game_port_touch_wanted(const uint8_t *mem);
+
 /* Vom Core: SVC im Namen des laufenden Gast-Threads ausfuehren (aus einem
  * nativen Hook, arm_hook_native). */
 void game_port_svc(struct ArmCpu *c, uint32_t imm);

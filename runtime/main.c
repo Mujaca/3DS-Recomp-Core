@@ -480,6 +480,13 @@ static void options_input(HleHidInput *hi, const WinInput *wi, int det) {
         float bx = 0.0f, by = 0.0f;
         int style = game_port_options_button(g_mem, &bx, &by);
         opt_button(style, bx, by);
+        {
+            static int last = -1;
+            int want = game_port_touch_wanted(g_mem);
+            win_pip_wanted(want);
+            if (g_live != NULL && want != last) printf("[live] Touch gebraucht: %d\n", want);
+            last = want;
+        }
     }
 #endif
     if (opt_frame(&in)) memset(hi, 0, sizeof(*hi));
