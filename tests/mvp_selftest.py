@@ -4,6 +4,7 @@
 """
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import sys
 
 from keystone import Ks, KS_ARCH_ARM, KS_MODE_ARM, KS_MODE_THUMB, KS_MODE_LITTLE_ENDIAN
@@ -1570,18 +1571,28 @@ def main():
     runtime = os.path.join(ROOT, "runtime")
 
     failed = 0
-    for idx, case in enumerate(CASES):
-        c_path, main_path = build_case(case, idx)
+    # Erzeugen nacheinander, Kompilieren und Ausfuehren parallel: jeder Fall
+    # hat eigene Dateien. Die Ausgabe bleibt in der Reihenfolge der Faelle.
+    built = [build_case(case, idx) for idx, case in enumerate(CASES)]
+
+    def run_case(idx):
+        c_path, main_path = built[idx]
         exe = os.path.join(OUT, "case_%d.exe" % idx)
         cmd = [zig, "cc", "-std=c11", "-O1", "-I", os.path.join(runtime, "cpu"), main_path, c_path,
                os.path.join(runtime, "cpu", "arm_cpu.c"), os.path.join(runtime, "cpu", "arm_trace.c"), os.path.join(runtime, "cpu", "arm_hooks.c"),
                os.path.join(runtime, "workarounds.c"), "-o", exe]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0:
+            return p, None
+        return p, subprocess.run([exe], capture_output=True, text=True)
+
+    with ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) - 2))) as pool:
+        results = list(pool.map(run_case, range(len(CASES))))
+    for case, (p, r) in zip(CASES, results):
+        if r is None:
             print("[%s] COMPILE-FEHLER\n%s\n%s" % (case["name"], p.stdout, p.stderr))
             failed += 1
             continue
-        r = subprocess.run([exe], capture_output=True, text=True)
         status = r.stdout.strip() or r.stderr.strip()
         if r.returncode == 0:
             print("[%s] OK" % case["name"])

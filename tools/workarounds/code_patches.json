@@ -1,4 +1,0 @@
-{
- "_comment": "Einzige Quelle fuer Patches am Spielcode (code_decomp.bin). Jeder Eintrag ist technische Schuld: Ziel ist eine leere Liste. Anwenden: python tools/workarounds/apply.py",
- "patches": []
-}

@@ -6,6 +6,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 
 import capstone
@@ -27,6 +28,9 @@ def _load_block_hooks():
 
 
 BLOCK_HOOKS = _load_block_hooks()
+
+
+_CALL_RE = re.compile(r"\bfn_[0-9A-F]{8}\b")
 
 
 def load(path):
@@ -329,7 +333,7 @@ def _fill_empty_fns(res, data):
         if fn.thumb or fn.blocks:
             continue
         o = fn.addr - 0x100000
-        if o < 0 or o >= len(data):
+        if o < 0 or o >= isa.text_size(data):
             continue
         insns = []
         for ins in md.disasm(data[o:o + 0x100], fn.addr):
@@ -501,8 +505,9 @@ def generate(res, path, max_funcs=None, trace=False, data=None):
     for a in all_addrs:
         out.append("void fn_%08X(ArmCpu *c);" % u32(a))
     out.append("")
+    proto_at = len(out)
     out.append("typedef struct { uint32_t addr; void (*fn)(ArmCpu *c); } ArmEntry;")
-    out.append("static void arm_call_guest(ArmCpu *c, uint32_t addr);")
+    out.append("void arm_call_guest(ArmCpu *c, uint32_t addr);")
     out.append("static const ArmEntry g_entries[] = {")
     for a in all_addrs:
         fn = res.functions.get(a)
@@ -545,7 +550,7 @@ def generate(res, path, max_funcs=None, trace=False, data=None):
     out.append("    }")
     out.append("    return 0;")
     out.append("}")
-    out.append("static void arm_call_guest(ArmCpu *c, uint32_t addr) {")
+    out.append("void arm_call_guest(ArmCpu *c, uint32_t addr) {")
     out.append("    const ArmEntry *e = arm_call_lookup(addr);")
     out.append("    if (e != 0) { e->fn(c); return; }")
     out.append("    e = arm_call_lookup(addr ^ 1u);   /* Thumb-Bit */")
@@ -653,6 +658,14 @@ def generate(res, path, max_funcs=None, trace=False, data=None):
         out.append("void fn_%08X(ArmCpu *c) {" % u32(a))
         out.append('  arm_unimplemented(c, 0x%08Xu, 0, "%s");' % (u32(a), reason))
         out.append("}")
+    # Direkte Ziele, die erst der Emitter nennt (z. B. als Code gelesene Daten)
+    declared = set("fn_%08X" % u32(a) for a in all_addrs)
+    called = set(m for ln in out for m in _CALL_RE.findall(ln))
+    for name in sorted(called - declared):
+        out.insert(proto_at, "void %s(ArmCpu *c);" % name)
+        out.append("void %s(ArmCpu *c) {" % name)
+        out.append('  arm_unimplemented(c, 0x%su, 0, "unknown");' % name[3:])
+        out.append("}")
     out.append("")
 
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -668,6 +681,7 @@ def main(argv=None):
     p_scan = sub.add_parser("scan")
     p_scan.add_argument("--in", dest="inp", required=True)
     p_scan.add_argument("--json")
+    p_scan.add_argument("--segments")
     p_scan.add_argument("--prologues", action="store_true")
     p_scan.add_argument("--trace", dest="trace_path")
     p_scan.add_argument("--seed-pointers", action="store_true")
@@ -676,6 +690,7 @@ def main(argv=None):
     p_gen = sub.add_parser("gen")
     p_gen.add_argument("--in", dest="inp", required=True)
     p_gen.add_argument("--out", required=True)
+    p_gen.add_argument("--segments")
     p_gen.add_argument("--prologues", action="store_true")
     p_gen.add_argument("--max-funcs", type=int)
     p_gen.add_argument("--trace", dest="trace_flag", action="store_true")
@@ -684,6 +699,9 @@ def main(argv=None):
 
     args = ap.parse_args(argv)
     data = load(args.inp)
+    if args.segments:
+        with open(args.segments, encoding="utf-8") as f:
+            data = isa.image(data, json.load(f))
     entries = [(isa.ARM_BASE, "entry", False)]
     seed_file = getattr(args, "seed_file", None)
     if seed_file:

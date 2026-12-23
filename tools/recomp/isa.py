@@ -21,10 +21,32 @@ for _i in range(16):
     REGNAMES[f"r{_i}"] = _i
 
 
+class Image(bytes):
+    """Code-Abbild mit Segmentgrenzen (Offsets). Daten bleiben lesbar, aber
+    nur das Textsegment wird dekodiert."""
+    text_size = None
+    rodata = None      # (anfang, ende)
+
+
+def image(data, segments):
+    img = Image(data)
+    t, r = segments["text"], segments["rodata"]
+    if t["addr"] != ARM_BASE:
+        raise ValueError("Textsegment beginnt nicht bei 0x%X" % ARM_BASE)
+    img.text_size = t["size"]
+    img.rodata = (r["addr"] - ARM_BASE, r["addr"] - ARM_BASE + r["size"])
+    return img
+
+
+def text_size(data):
+    n = getattr(data, "text_size", None)
+    return len(data) if n is None else n
+
+
 def decode(data: bytes, addr: int, thumb: bool = False):
     """Dekodiert genau eine Instruktion an addr (oder None)."""
     off = addr - ARM_BASE
-    if off < 0 or off + 4 > len(data):
+    if off < 0 or off + 4 > text_size(data):
         return None
     cs = _CS["thumb" if thumb else "arm"]
     for ins in cs.disasm(data[off:off + 4], addr):

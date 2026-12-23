@@ -76,7 +76,7 @@ static void write_default_config(const char *path) {
     if (f == NULL) {
         return;
     }
-    fputs("# port.ini - Host-Tastenbelegung fuer Professor Layton (3DS-Port)\n"
+    fputs("# port.ini - Host-Tastenbelegung (3DS-Port)\n"
           "# Tasten: Buchstabe/Ziffer oder Enter, Backspace, Tab, Escape, Space,\n"
           "# Up, Down, Left, Right, Home, End, PageUp, PageDown, Insert, Delete,\n"
           "# Shift, Ctrl, Alt, F1..F12; NONE loest die Taste; 0x<hex> = Win32-VK.\n"
@@ -731,7 +731,7 @@ static HWND create_pane_window(const char *title, int x, int y, int cw, int ch) 
     rc.right = cw;
     rc.bottom = ch;
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    h = CreateWindowA("LaytonPortWindow", title,
+    h = CreateWindowA("CtrPortWindow", title,
                       WS_OVERLAPPEDWINDOW | (g_no_activate ? 0 : WS_VISIBLE),
                       x, y, rc.right - rc.left, rc.bottom - rc.top,
                       NULL, NULL, GetModuleHandleA(NULL), NULL);
@@ -753,7 +753,7 @@ int win_open(int width, int height, const char *title) {
     wc.hInstance = GetModuleHandleA(NULL);
     wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-    wc.lpszClassName = "LaytonPortWindow";
+    wc.lpszClassName = "CtrPortWindow";
     if (!RegisterClassA(&wc)) {
         return 0;
     }

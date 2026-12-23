@@ -6,6 +6,7 @@
  *   bits 16-31 : command_id
  */
 #include "hle.h"
+#include "game_config.h"
 #include "fs_archive.h"
 #include "romfs_overlay.h"
 #include "lua_host.h"
@@ -3045,7 +3046,7 @@ static int cfg_write_block(uint32_t block, uint8_t *dst, uint32_t size) {
             break;
         }
         case 0x000A0000: { /* UsernameBlock: 10 UTF-16-Zeichen, zero, ng_word */
-            static const char name[] = "LAYTON";
+            static const char name[] = GAME_USERNAME;
             uint32_t i;
             for (i = 0; name[i] && i < 10 && (i + 1) * 2 <= size; i++)
                 dst[i * 2] = (uint8_t)name[i];
@@ -6130,14 +6131,6 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
                arm_last_block, c->r[0], c->r[1], c->r[2], c->r[3], c->r[14],
                (uint32_t)((c->tpidruro >> 12) & 0xFu));
         arm_trace_thread_dump((int)((c->tpidruro >> 12) & 0xFu), 16);
-        if (g_log) {
-            uint32_t base = 0x003D8CC0u;
-            printf("      globals @0x%08X:", base);
-            for (int i = 0; i < 16; i++) {
-                printf(" %08X", (uint32_t)arm_mem_read(c, base + i * 4, 4));
-            }
-            printf("\n");
-        }
     }
     switch (imm) {
         case 0x01: { /* ControlMemory(out, addr0, addr1, size, op, perm) */

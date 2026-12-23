@@ -623,6 +623,34 @@ def pointer_seeds(data, limit=40000):
     return out
 
 
+def constructor_seeds(data, min_run=8):
+    """C++-Konstruktortabelle (__cpp_initialize__aeabi_) als Funktionskandidaten.
+
+    Der ARM-Compiler legt sie ans Ende von rodata: aufeinanderfolgende Woerter,
+    jedes mit dem Abstand von seiner eigenen Adresse zur Funktion. Solche Ziele
+    findet pointer_seeds nicht, weil sie keine absoluten Adressen sind.
+    Bit 0 = Thumb. Kurze Folgen koennen Zufall sein und zaehlen nicht.
+    """
+    if getattr(data, "rodata", None) is None:
+        return []
+    lo, hi = data.rodata
+    out, run = [], []
+    for off in range(lo, min(hi, len(data)) - 3, 4):
+        rel = int.from_bytes(data[off:off + 4], "little", signed=True)
+        tgt = off + rel
+        thumb = bool(tgt & 1)
+        if 0 <= tgt < isa.text_size(data) and (thumb or tgt % 4 == 0) and \
+                _code_ok(data, isa.ARM_BASE + tgt, thumb):
+            run.append((isa.ARM_BASE + (tgt & ~1), "ctor@%06X" % (off + isa.ARM_BASE), thumb))
+            continue
+        if len(run) >= min_run:
+            out += run
+        run = []
+    if len(run) >= min_run:
+        out += run
+    return out
+
+
 def looks_like_entry(data, addr, thumb):
     """Grober Funktionsanfang: Prolog, der LR sichert.
 
@@ -645,7 +673,7 @@ def scan(data, entries, follow_prologues=False, seed_pointers=False):
     def drain():
         while queue:
             addr, source, thumb = queue.pop(0)
-            if addr in functions or addr < isa.ARM_BASE:
+            if addr in functions or not 0 <= addr - isa.ARM_BASE < isa.text_size(data):
                 continue
             # Zeiger-/Prolog-Seeds sind nur Kandidaten: liegt die Adresse
             # mitten in bereits dekodiertem Code und beginnt dort kein
@@ -663,6 +691,9 @@ def scan(data, entries, follow_prologues=False, seed_pointers=False):
 
     drain()
 
+    queue.extend(constructor_seeds(data))
+    drain()
+
     if seed_pointers:
         extra = pointer_seeds(data)
         for e in extra:
@@ -672,7 +703,7 @@ def scan(data, entries, follow_prologues=False, seed_pointers=False):
 
     if follow_prologues:
         seeds = []
-        for off in range(0, len(data) - 4, 4):
+        for off in range(0, isa.text_size(data) - 4, 4):
             addr = isa.ARM_BASE + off
             if addr in functions or addr in visited:
                 continue

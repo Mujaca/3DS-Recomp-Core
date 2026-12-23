@@ -38,6 +38,7 @@
 #include "lua_host.h"
 #include "press_spec.h"
 #include "window.h"
+#include "game_config.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +48,7 @@
 
 #define MEM_SIZE 0x30000000u
 #define CODE_BASE 0x00100000u
-#define CODE_MAX 0x00300000u
+#define CODE_MAX 0x03F00000u   /* Codebereich des 3DS-Prozesses: 0x00100000..0x04000000 */
 
 /* Fenster: oberer Screen 400x240, darunter mittig der untere 320x240
  * (Groessen und Layout stehen in runtime/platform/framebuffer.h). */
@@ -317,7 +318,7 @@ static int fatal(int rc, const char *msg) {
         char m[1024];
         snprintf(m, sizeof(m), "%s\n\nLog: %s", msg,
                  log_path()[0] ? log_path() : "(keins)");
-        MessageBoxA(NULL, m, "Professor Layton - Port", MB_OK | MB_ICONERROR);
+        MessageBoxA(NULL, m, GAME_TITLE, MB_OK | MB_ICONERROR);
     }
     return rc;
 }
@@ -491,7 +492,7 @@ int main(int argc, char **argv) {
     if (renderer_hw) gpu_pica_set_render_hw(1);
 
     if (det) win_set_no_activate(1);
-    if (!win_open(FB_W, FB_H, "Professor Layton and the Azran Legacy")) {
+    if (!win_open(FB_W, FB_H, GAME_TITLE)) {
         return fatal(3, "Fenster konnte nicht geoeffnet werden");
     }
     /* M17: Ausgabe des HW-Renderers ueber eine D3D11-Swapchain je Fenster,
@@ -522,7 +523,7 @@ int main(int argc, char **argv) {
     win_set_touch_rect(BOT_X, BOT_Y, 320, 240);
     /* Titelzeile ohne Diagnose; mit --debug / [debug] overlay = 1 kommen
        fps und Gast-Frames dazu, und das Fenster zeigt die Statuszeilen. */
-    win_set_title("Professor Layton and the Azran Legacy");
+    win_set_title(GAME_TITLE);
     win_status("Tasten: port.ini neben port.exe (Standard siehe docs/FRONTEND.md)", 2);
     win_status("F11=Vollbild  Touch=Maus ueber dem unteren Screen", 3);
     {
@@ -649,7 +650,7 @@ int main(int argc, char **argv) {
             snprintf(line, sizeof(line), "%.1f FPS", guest_fps);
             win_status(line, 0);
             snprintf(title, sizeof(title),
-                     "Professor Layton and the Azran Legacy  |  fps=%.1f  |  "
+                     GAME_TITLE "  |  fps=%.1f  |  "
                      "Gast-fps=%.1f  |  Gast-Frames=%u  |  F11=Vollbild",
                      host_fps, guest_fps, guest_frames);
             if (win_debug()) win_set_title(title);
