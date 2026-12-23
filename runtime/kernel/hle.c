@@ -6555,9 +6555,10 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
             close_handle_slot(h);
             return 0;
         }
-        case 0x24: { /* WaitSynchronization1(handle, timeout) */
+        case 0x24: { /* WaitSynchronization1(handle, timeout): Handle r0,
+                        Timeout (s64) in r2:r3 (64 Bit beginnt im geraden Register) */
             uint32_t h = c->r[0];
-            uint64_t timeout_ns = (uint64_t)c->r[1] | ((uint64_t)c->r[2] << 32);
+            uint64_t timeout_ns = (uint64_t)c->r[2] | ((uint64_t)c->r[3] << 32);
             Handle *hh = get_handle(h);
             if (hh == NULL) {
                 if (getenv("HLE_KLOG")) printf("[kwait] WaitSync1 ungueltiges Handle %u\n", h);
