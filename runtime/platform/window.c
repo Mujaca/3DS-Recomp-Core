@@ -562,6 +562,9 @@ static const WinView *view_at(const WinPane *p, int x, int y) {
     return p->nviews > 0 ? &p->view[p->nviews - 1] : NULL;
 }
 
+static void pane_resize(WinPane *p, double s);
+static int g_refit;    /* Anordnung im Vollbild gewechselt: Fenster danach neu bemessen */
+
 static void toggle_fullscreen(WinPane *p) {
     HWND hwnd = p->hwnd;
     if (!p->fullscreen) {
@@ -591,6 +594,8 @@ static void toggle_fullscreen(WinPane *p) {
                      p->windowed_rect.bottom - p->windowed_rect.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         p->fullscreen = 0;
+        if (g_refit) pane_resize(p, g_wscale);
+        g_refit = 0;
     }
     update_viewport(p);
 }
@@ -991,6 +996,7 @@ void win_set_layout(int layout) {
         pane_destroy(&g_pane[1]);
     }
     g_layout = layout;
+    if (g_pane[0].fullscreen) g_refit = 1;
     setup_views();
     pane_resize(&g_pane[0], g_wscale);
     update_viewport(&g_pane[0]);
