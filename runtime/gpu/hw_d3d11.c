@@ -177,6 +177,11 @@ static uint16_t g_tri_lay[HW_LAY_CAP];   /* Schicht je wartendem Dreieck (ab 1) 
 static int g_lay_n;                      /* hoechste Schicht im Batch (0 = keine) */
 static int g_lay_x0[HW_LAY_CAP + 1], g_lay_y0[HW_LAY_CAP + 1];   /* Rechteck je Schicht */
 static int g_lay_x1[HW_LAY_CAP + 1], g_lay_y1[HW_LAY_CAP + 1];
+/* Dasselbe fuer den Durchgang in interner Aufloesung (x0, y0, x1, y1): alle
+ * nativen Pixel, die ein Dreieck beruehrt, nicht nur die mit abgedeckter
+ * Mitte. Dessen feinere Pixel reichen ueber das native Rechteck hinaus und
+ * laesen sonst einen alten Untergrund (Striche an Symbolkanten). */
+static int g_lay_hr[HW_LAY_CAP + 1][4];
 static int g_lay_cnt[HW_LAY_CAP + 2];    /* Zaehlsortierung beim Zeichnen */
 static HwVertex g_pend_sorted[HW_PEND_CAP];
 static ID3D11RasterizerState *g_rs;
@@ -3975,15 +3980,17 @@ static void pend_flush(void)
             if (vn == 0u) continue;
             /* Momentaufnahme nur des Rechtecks der Schicht (der Shader
                liest tshadow ausschliesslich an der eigenen Pixelposition). */
-            if (layered && g_lay_x1[l] >= g_lay_x0[l] && g_lay_y1[l] >= g_lay_y0[l]) {
+            const int rx0 = k ? g_lay_hr[l][0] : g_lay_x0[l], ry0 = k ? g_lay_hr[l][1] : g_lay_y0[l];
+            const int rx1 = k ? g_lay_hr[l][2] : g_lay_x1[l], ry1 = k ? g_lay_hr[l][3] : g_lay_y1[l];
+            if (layered && rx1 >= rx0 && ry1 >= ry0) {
                 ID3D11Texture2D *sh = (k == 1) ? g_hr_shadow : g_color_shadow;
                 ID3D11Texture2D *rt = (k == 1) ? g_cur_surf->ctex : g_color_tex;
                 if (sh && rt) {
                     D3D11_BOX box;
-                    box.left = (UINT)g_lay_x0[l] * sc;
-                    box.right = ((UINT)g_lay_x1[l] + 1u) * sc;
-                    box.top = (UINT)g_lay_y0[l] * sc;
-                    box.bottom = ((UINT)g_lay_y1[l] + 1u) * sc;
+                    box.left = (UINT)rx0 * sc;
+                    box.right = ((UINT)rx1 + 1u) * sc;
+                    box.top = (UINT)ry0 * sc;
+                    box.bottom = ((UINT)ry1 + 1u) * sc;
                     box.front = 0; box.back = 1;
                     ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)sh,
                                                               0, box.left, box.top, 0,
@@ -4172,6 +4179,32 @@ static int cov_layer(const HwVertex *t)
     if (c.x1 > g_lay_x1[m]) g_lay_x1[m] = c.x1;
     if (c.y1 > g_lay_y1[m]) g_lay_y1[m] = c.y1;
     return m;
+}
+
+/* Rechteck der Schicht l fuer die interne Aufloesung um Dreieck t erweitern. */
+static void lay_hr_grow(int l, const HwVertex *t)
+{
+    const HwDrawState *st = &g_state;
+    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f };
+    int *q = g_lay_hr[l], b[4], i;
+    for (i = 0; i < 3; i++) {
+        float iw = 1.0f / t[i].pos[3];
+        float x = (t[i].pos[0] * iw + 1.0f) * st->viewport_half_w + (float)st->viewport_corner_x;
+        float y = (t[i].pos[1] * iw + 1.0f) * st->viewport_half_h + (float)st->viewport_corner_y;
+        if (x < lo[0]) lo[0] = x;
+        if (x > hi[0]) hi[0] = x;
+        if (y < lo[1]) lo[1] = y;
+        if (y > hi[1]) hi[1] = y;
+    }
+    /* erst begrenzen, dann wandeln (sehr grosse Werte) */
+    b[0] = lo[0] > 0.0f ? (int)fminf(lo[0], (float)g_target_w) : 0;
+    b[1] = lo[1] > 0.0f ? (int)fminf(lo[1], (float)g_target_h) : 0;
+    b[2] = hi[0] < (float)g_target_w ? (int)fmaxf(hi[0], -1.0f) : g_target_w - 1;
+    b[3] = hi[1] < (float)g_target_h ? (int)fmaxf(hi[1], -1.0f) : g_target_h - 1;
+    if (b[0] < q[0]) q[0] = b[0];
+    if (b[1] < q[1]) q[1] = b[1];
+    if (b[2] > q[2]) q[2] = b[2];
+    if (b[3] > q[3]) q[3] = b[3];
 }
 
 /* Testzugang (tests/hw_selftest.c): Abdeckung eines Dreiecks als Maske. */
@@ -4468,19 +4501,29 @@ static int hw_triangles_impl(const HwVertex *v, int n) {
     if (g_cov_track) {
         /* Dreieck fuer Dreieck: Schicht bestimmen (siehe "Schichten") und
            anhaengen; pend_flush zeichnet je Schicht. Ein Dreieck ohne Pixel
-           kommt in Schicht 1 (ohne Rechteck: veraendert nichts). */
+           kommt in die oberste Schicht (nativ ohne Wirkung). */
         for (i = 0; i + 3 <= n; i += 3) {
-            int l;
+            int l, before;
             if (g_pend_n + 3 > HW_PEND_CAP) pend_flush();
             g_dg_trk++;
+            before = g_lay_n;
             l = cov_layer(v + i);
             if (l == 0) {
-                l = 1;
+                /* oberste Schicht: in interner Aufloesung kann es doch
+                   Pixel haben und gehoert ueber das bisher Gezeichnete */
+                l = g_lay_n > 0 ? g_lay_n : 1;
                 if (g_lay_n == 0) {
                     g_lay_x0[1] = g_lay_y0[1] = 0x7FFFFFFF;
                     g_lay_x1[1] = g_lay_y1[1] = -1;
                     g_lay_n = 1;
                 }
+            }
+            if (g_scale > 1) {
+                if (g_lay_n > before) {
+                    g_lay_hr[g_lay_n][0] = g_lay_hr[g_lay_n][1] = 0x7FFFFFFF;
+                    g_lay_hr[g_lay_n][2] = g_lay_hr[g_lay_n][3] = -1;
+                }
+                lay_hr_grow(l, v + i);
             }
             if (l > 1) g_dg_ovl++;
             g_tri_lay[g_pend_n / 3] = (uint16_t)l;

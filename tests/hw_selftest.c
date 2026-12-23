@@ -2230,6 +2230,63 @@ static double tf_edge_err(const unsigned char *hd, int w)
     return err / n;
 }
 
+/* Halbtransparentes Quad mit gebrochenen Kanten ueber deckendem Gruen, in
+ * Skala 4: Mischen liest den Untergrund aus einer Momentaufnahme. Die feinen
+ * Pixel ausserhalb der nativ abgedeckten muessen darin enthalten sein, sonst
+ * mischen sie mit altem Inhalt (dunkle Striche an Symbolkanten). */
+static void edge_quad(HwVertex q[6], float x0, float y0, float x1, float y1)
+{
+    static const int ix[6] = { 0, 1, 1, 0, 1, 0 }, iy[6] = { 0, 0, 1, 0, 1, 1 };
+    int i;
+    memset(q, 0, sizeof(HwVertex) * 6u);
+    for (i = 0; i < 6; i++) {
+        q[i].pos[0] = (ix[i] ? x1 : x0) / 8.0f - 1.0f;
+        q[i].pos[1] = (iy[i] ? y1 : y0) / 8.0f - 1.0f;
+        q[i].pos[3] = 1.0f;
+        q[i].color[0] = q[i].color[1] = q[i].color[2] = q[i].color[3] = 1.0f;
+    }
+}
+
+static void test_blend_edges(ArmCpu *c)
+{
+    static unsigned char hd[64 * 64 * 4];
+    HwVertex q[6];
+    HwDrawState st;
+    int pass, w = 0, h = 0, x, y, dark = 0, hit = 0, ok;
+    hw_set_scale(4);
+    hw_set_texture_filter(HW_TEXFILTER_NONE);
+    for (pass = 0; pass < 2; pass++) {
+        hw_invalidate_guest();
+        memset(c->mem + FB, 0, 16 * 16 * 4);
+        hw_test_state(&st, c, FB, 0xFF00FF00u);         /* deckend Gruen */
+        hw_begin_draw(&st);
+        edge_quad(q, 0.0f, 0.0f, 16.0f, 16.0f);
+        hw_triangles(q, 6);
+        hw_test_state(&st, c, FB, 0x000000FFu);         /* Rot, Alpha 0 */
+        st.blend_enable = 1;
+        st.blend_src_rgb = 6u; st.blend_dst_rgb = 7u;   /* SrcAlpha, 1 - SrcAlpha */
+        st.blend_src_a = 0u; st.blend_dst_a = 1u;
+        hw_begin_draw(&st);
+        edge_quad(q, 3.70f, 3.70f, 9.30f, 9.30f);
+        hw_triangles(q, 6);
+        edge_quad(q, 12.55f, 2.0f, 13.45f, 9.0f);       /* ohne native Pixelmitte */
+        hw_triangles(q, 6);
+        hw_flush_to_guest();
+        hw_display_transfer(c->mem + FB, c->mem + TF_DISP, (16u << 16) | 16u,
+                            (16u << 16) | 16u, 0u, 16u * 16u * 4u);
+    }
+    ok = hw_surface_read(c->mem + FB, hd, (int)sizeof(hd), &w, &h) && w == 64 && h == 64;
+    for (y = 0; ok && y < 64; y++)
+        for (x = 0; x < 64; x++) {
+            const unsigned char *p = hd + ((size_t)y * 64 + x) * 4;
+            if (p[1] == 255) hit++;
+            else dark++;
+        }
+    printf("     Mischen an gebrochenen Kanten: %d dunkle Pixel von %d\n", dark, dark + hit);
+    check(ok && dark == 0, "Mischen in interner Aufloesung: keine Striche an Symbolkanten");
+    hw_set_scale(1);
+}
+
 static void test_texture_filter(ArmCpu *c)
 {
     static unsigned char g1[1024], g4n[1024], g4x[1024], g4l[1024];
@@ -2989,6 +3046,7 @@ int main(int argc, char **argv) {
         check(f1 - f0 >= 2u, "je SW-Draw mit ausstehendem HW-Stand ein Readback");
     }
 
+    test_blend_edges(&c);
     test_texture_filter(&c);
     test_async();
     test_async_gpu();
