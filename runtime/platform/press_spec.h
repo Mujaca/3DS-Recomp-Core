@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRESS_MAX 64
+#define PRESS_MAX 1024
 
 typedef struct {
     char key[8];

@@ -318,12 +318,33 @@ static int g_press_n = 0;
 
 static int g_press_menu;             /* --press menu@..: Optionsmenue */
 
+/* --press dump@F:1: Gastspeicher (Daten, Heap, Linear-Heap) nach
+ * out/mem_<F>.bin; zwei Abzuege verglichen zeigen, wo ein Zustand liegt. */
+static void dump_memory(int frame) {
+    static const uint32_t reg[3][2] = {
+        {0x00600000u, 0x00200000u}, {0x08000000u, 0x04000000u}, {0x14000000u, 0x04000000u} };
+    static int last = -1;
+    char path[64];
+    FILE *f;
+    int i;
+    if (frame == last) return;
+    last = frame;
+    snprintf(path, sizeof(path), "out/mem_%d.bin", frame);
+    f = fopen(path, "wb");
+    if (f == NULL) return;
+    for (i = 0; i < 3; i++)
+        fwrite(gpu_pica_guest_access(g_mem + reg[i][0], reg[i][1], 0, "dump"), 1, reg[i][1], f);
+    fclose(f);
+    printf("[dump] %s\n", path);
+}
+
 static void press_apply(HleHidInput *hi, int frame, unsigned guest) {
     g_press_menu = 0;
     for (int i = 0; i < g_press_n; i++) {
         PressEv *e = &g_press[i];
         if (!press_ev_active(e, frame, guest)) continue;
         if (!strcmp(e->key, "menu")) g_press_menu = 1;
+        else if (!strcmp(e->key, "dump")) dump_memory(frame);
         else if (!strcmp(e->key, "a")) hi->a = 1;
         else if (!strcmp(e->key, "b")) hi->b = 1;
         else if (!strcmp(e->key, "x")) hi->x = 1;

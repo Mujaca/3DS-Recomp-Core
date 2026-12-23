@@ -3117,6 +3117,8 @@ static int cfg_write_block(uint32_t block, uint8_t *dst, uint32_t size) {
             }
             break;
         }
+        case 0x000C0000:  /* ParentalControlsBlock: keine Einschraenkungen */
+            break;
         case 0x000D0000:  /* EULAVersionBlock { minor, major } */
             if (size >= 2) { dst[0] = 0x7F; dst[1] = 0x7F; }
             break;
