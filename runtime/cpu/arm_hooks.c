@@ -8,6 +8,28 @@
 
 static ArmHookOps g_ops;
 
+#define HOOK_NATIVE 0x80u               /* Bit in arm_hook_flags */
+#define NATIVE_MAX 64
+static struct { uint32_t idx; int (*fn)(ArmCpu *c); } g_native[NATIVE_MAX];
+static int g_native_n;
+
+/* wie `bx lr` am Ende des Rumpfs */
+static void hook_return(ArmCpu *c) {
+    uint32_t lr = c->r[ARM_LR];
+    c->t = lr & 1u;
+    c->r[ARM_PC] = lr & ~1u;
+}
+
+int arm_hook_native(uint32_t addr, int (*fn)(ArmCpu *c)) {
+    uint32_t idx = 0, prev = 0;
+    if (g_native_n >= NATIVE_MAX || arm_hook_lookup(addr, &idx, &prev) != 1) return 0;
+    g_native[g_native_n].idx = idx;
+    g_native[g_native_n].fn = fn;
+    g_native_n++;
+    arm_hook_flags[idx] |= HOOK_NATIVE;
+    return 1;
+}
+
 /* Index der Funktion, deren Rumpf arm_hook_enter gerade selbst aufruft: der
  * naechste Eintritt genau dieser Funktion auf diesem Thread laeuft ohne
  * Hooks durch. Thread-lokal, weil jeder Gast-Thread ein eigener Host-Thread
@@ -27,6 +49,16 @@ int arm_hook_enter(ArmCpu *c, uint32_t idx) {
         return 0;
     }
     f = arm_hook_flags[idx];
+    if (f & HOOK_NATIVE) {
+        int i;
+        for (i = 0; i < g_native_n; i++)
+            if (g_native[i].idx == idx && g_native[i].fn(c)) {
+                hook_return(c);
+                return 1;
+            }
+        f &= ~HOOK_NATIVE;
+        if (f == 0) return 0;
+    }
     if (g_ops.wants != NULL) f &= g_ops.wants(c, idx);   /* Bedingungen beim Eintritt */
     if (f == 0) return 0;
     arm_hook_info(idx, &addr);
@@ -35,10 +67,7 @@ int arm_hook_enter(ArmCpu *c, uint32_t idx) {
     if (!(f & (ARM_HOOK_AFTER | ARM_HOOK_REPLACE))) return 0;
     memcpy(entry, c->r, sizeof(entry));
     if ((f & ARM_HOOK_REPLACE) && g_ops.replace != NULL && g_ops.replace(c, idx, addr)) {
-        /* wie `bx lr` am Ende des Rumpfs */
-        uint32_t lr = c->r[ARM_LR];
-        c->t = lr & 1u;
-        c->r[ARM_PC] = lr & ~1u;
+        hook_return(c);
     } else {
         t_bypass = idx;
         arm_hook_call(c, idx);
@@ -74,5 +103,6 @@ int arm_hook_lookup(uint32_t addr, uint32_t *idx, uint32_t *prev) {
 void arm_hook_set_flags(uint32_t idx, uint32_t flags) {
     uint32_t a;
     if (idx >= arm_hook_count || !arm_hook_info(idx, &a)) return;
-    arm_hook_flags[idx] = (uint8_t)(flags & (ARM_HOOK_BEFORE | ARM_HOOK_AFTER | ARM_HOOK_REPLACE));
+    arm_hook_flags[idx] = (uint8_t)((flags & (ARM_HOOK_BEFORE | ARM_HOOK_AFTER | ARM_HOOK_REPLACE)) |
+                                    (arm_hook_flags[idx] & HOOK_NATIVE));
 }

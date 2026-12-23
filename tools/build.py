@@ -97,12 +97,31 @@ def write_stamp(path, value):
         f.write(value)
 
 
-def headers_digest():
-    parts = []
-    for base in (RUNTIME, LUA_DIR):
-        for d, _, names in sorted(os.walk(base)):
-            parts += [read(os.path.join(d, n)) for n in sorted(names) if n.endswith(".h")]
-    return digest(*parts)
+INC_RE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]*["<]([^">]+)[">]', re.M)
+
+
+class Headers:
+    """Header, die eine Quelle (auch mittelbar) einbindet; zugeordnet nur nach
+    Dateiname, bei gleichen Namen zaehlen alle. So baut eine Aenderung an
+    einem Laufzeit-Header nicht den ganzen uebersetzten Spielcode neu."""
+
+    def __init__(self, *dirs):
+        self.by_name = {}
+        for base in dirs:
+            for d, _, names in sorted(os.walk(base)):
+                for n in sorted(names):
+                    if n.endswith((".h", ".inc")):
+                        self.by_name.setdefault(n, []).append(read(os.path.join(d, n)))
+
+    def digest(self, text):
+        seen, todo = set(), [text]
+        while todo:
+            for m in INC_RE.findall(todo.pop()):
+                n = os.path.basename(m.decode("utf-8", "replace"))
+                if n in self.by_name and n not in seen:
+                    seen.add(n)
+                    todo += self.by_name[n]
+        return digest(*[p for n in sorted(seen) for p in [n] + self.by_name[n]])
 
 
 def generate(game_dir, gen_c):
@@ -152,13 +171,14 @@ def split(gen_c, gen_dir):
             f.write(text)
 
 
-def compile_all(jobs, workers, base_key):
+def compile_all(jobs, workers, base_key, headers):
     """jobs: (quelle, objekt, flags). Kompiliert nur geaenderte; gibt Anzahl zurueck."""
     cc = zig()
 
     def one(job):
         src, obj, flags = job
-        key = digest(base_key, read(src), "\0".join(flags))
+        text = read(src)
+        key = digest(base_key, headers.digest(text), text, "\0".join(flags))
         if os.path.exists(obj) and read_stamp(obj + ".key") == key:
             return None
         if os.path.exists(obj + ".key"):
@@ -207,6 +227,8 @@ def main():
     cfg = os.path.join(build, "game_config_gen.h")
     text = "#define GAME_TITLE %s\n#define GAME_USERNAME %s\n" % (
         c_string(game["title"]), c_string(game["username"]))
+    if os.path.isdir(os.path.join(game_dir, "port")):
+        text += "#define GAME_PORT 1\n"
     with open(cfg, "w", encoding="ascii") as f:
         f.write(text)
 
@@ -216,10 +238,14 @@ def main():
     rt = flags + ["-include", cfg]
     jobs += [(os.path.join(RUNTIME, s), os.path.join(obj_dir, "rt_" + s.replace("/", "_")[:-2] + ".o"),
               rt + lua_flags()) for s in SOURCES]
+    port = os.path.join(game_dir, "port")       # spielspezifischer Code (game_port.h)
+    port_c = sorted(n for n in os.listdir(port) if n.endswith(".c")) if os.path.isdir(port) else []
+    jobs += [(os.path.join(port, n), os.path.join(obj_dir, "port_" + n[:-2] + ".o"), rt) for n in port_c]
     jobs += [(s, os.path.join(obj_dir, "lua_" + os.path.basename(s)[:-2] + ".o"), flags + lua_flags())
              for s in lua_sources()]
     t1 = time.time()
-    n = compile_all(jobs, a.jobs, digest(headers_digest(), text, read(os.path.join(os.path.dirname(zig()), "__init__.py"))))
+    n = compile_all(jobs, a.jobs, digest(text, read(os.path.join(os.path.dirname(zig()), "__init__.py"))),
+                    Headers(RUNTIME, LUA_DIR, port))
     t2 = time.time()
     exe = os.path.join(game_dir, "out", "port.exe")
     p = subprocess.run([zig(), "cc"] + [j[1] for j in jobs] + ["-o", exe] + LIBS,

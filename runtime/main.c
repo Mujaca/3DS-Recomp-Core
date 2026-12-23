@@ -38,6 +38,7 @@
 #include "lua_host.h"
 #include "press_spec.h"
 #include "options_menu.h"
+#include "game_port.h"
 #include "menu_paint.h"
 #include "host_output.h"
 #include "window.h"
@@ -88,6 +89,8 @@ static unsigned char *guest_mem_alloc(void) {
 }
 static ArmCpu g_cpu;
 static volatile int g_halt = 0;
+
+void game_port_svc(struct ArmCpu *c, uint32_t imm) { hle_svc(c, imm); }
 static unsigned char g_rgb[FB_W * FB_H * 3];
 static HleGspFrame g_top, g_bottom;     /* Stand des letzten compose_frame */
 static int g_shot_scaled = 0;           /* --shot-scaled */
@@ -357,6 +360,10 @@ static void press_apply(HleHidInput *hi, int frame, unsigned guest) {
         else if (!strcmp(e->key, "down")) hi->down = 1;
         else if (!strcmp(e->key, "left")) hi->left = 1;
         else if (!strcmp(e->key, "right")) hi->right = 1;
+        else if (!strcmp(e->key, "cup")) hi->circle_y = 0x9C;       /* Schiebepad */
+        else if (!strcmp(e->key, "cdown")) hi->circle_y = -0x9C;
+        else if (!strcmp(e->key, "cleft")) hi->circle_x = -0x9C;
+        else if (!strcmp(e->key, "cright")) hi->circle_x = 0x9C;
         else if (!strcmp(e->key, "touch")) {
             hi->touch_pressed = 1;
             hi->touch_x = (uint16_t)(e->tx < 0 ? 0 : e->tx > 319 ? 319 : e->tx);
@@ -599,6 +606,9 @@ int main(int argc, char **argv) {
     }
     hle_init(&g_cpu, romfs);
     arm_set_svc_handler(hle_svc);
+#ifdef GAME_PORT
+    game_port_init();
+#endif
     if (renderer_hw) gpu_pica_set_render_hw(1);
 
     if (det) win_set_no_activate(1);

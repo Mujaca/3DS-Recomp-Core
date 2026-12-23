@@ -65,5 +65,10 @@ void arm_hooks_set_ops(const ArmHookOps *ops);
  *  -1: Funktionsanfang, aber nicht uebersetzt (Stub, z. B. fehlende Funktion) */
 int arm_hook_lookup(uint32_t addr, uint32_t *idx, uint32_t *prev);
 void arm_hook_set_flags(uint32_t idx, uint32_t flags);
+/* Hook des Spiel-Ports (game_port.h) in C statt Lua, unabhaengig von Mods:
+ * fn laeuft beim Eintritt in die Funktion an addr. 1 = fn hat sie ersetzt
+ * (Ergebnis in r0/r1), 0 = der Rumpf laeuft normal. Rueckgabe 0, wenn dort
+ * keine uebersetzte Funktion beginnt. */
+int arm_hook_native(uint32_t addr, int (*fn)(struct ArmCpu *c));
 
 #endif
