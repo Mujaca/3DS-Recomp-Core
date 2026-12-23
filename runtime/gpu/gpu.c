@@ -3271,6 +3271,9 @@ static int p_hw_supported(void)
         int h = (int)(size & 0x7FFu);
         if (!(p_regs[0x80] & (1u << u))) continue;
         if (type != 0u) { p_hw_fallback("Texturtyp != Texture2D", 8u); return 0; }
+        /* eingeschaltet ohne Bild: liefert {0,0,0,255} wie p_sample_tex,
+           Groesse und Format sind gleichgueltig (sample_unit, k_tex2.x == 0) */
+        if (p_tex_phys_addr(u) == 0u) continue;
         if (fmt > 13u) { p_hw_fallback("Texturformat > 13", 16u); return 0; }
         if (w <= 0 || h <= 0 || (w & 7) || (h & 7)) {
             p_hw_fallback("Texturgroesse nicht 8x8-vielfach", 32u);
