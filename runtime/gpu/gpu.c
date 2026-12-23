@@ -3775,7 +3775,7 @@ typedef struct { uint32_t entry, end; unsigned down, inc, prev; } VsLoop;
  * EMIT kopiert die Ausgangsregister (0x28D output_mask) nach
  * buffer[vertex_id]; bei prim_emit gehen anschliessend alle drei Puffer in
  * die Primitive Assembly. SETEMIT setzt vertex_id/prim_emit/winding
- * (nihstro setemit: Bits0..1 vertex_id, Bit2 prim_emit, Bit3 winding). */
+ * (nihstro setemit: Bit 22 winding, Bit 23 prim_emit, Bits 24..25 vertex_id). */
 typedef struct {
     float buffer[3][16][4];
     int vertex_id;
@@ -4054,9 +4054,9 @@ static void p_vs_execute(ArmCpu *c, const PicaShader *st, VsUnit *u, uint32_t en
                 break;
             case 0x2Bu:                /* SETEMIT (nur Geometrie-Einheit) */
                 if (st == &g_gs) {
-                    g_emit.vertex_id = (int)(instr & 3u);
-                    g_emit.prim_emit = (int)((instr >> 2) & 1u);
-                    g_emit.winding = (int)((instr >> 3) & 1u);
+                    g_emit.vertex_id = (int)((instr >> 24) & 3u);
+                    g_emit.prim_emit = (int)((instr >> 23) & 1u);
+                    g_emit.winding = (int)((instr >> 22) & 1u);
                 }
                 break;
             default:

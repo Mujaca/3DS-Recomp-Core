@@ -2827,7 +2827,8 @@ static void test_texture_projection_cube(ArmCpu *c, unsigned char *mem)
  * regs_pipeline.h / pica_core.cpp: Register 0x280..0x2AF (Programm 0x29B,
  * Swizzle 0x2A5, 0x289 input_buffer_config, 0x28A main_offset, 0x28B/0x28C
  * Input-Map, 0x28D output_mask), Pipeline 0x229/0x244/0x24A/0x252/0x254 und
- * EMIT 0x2A / SETEMIT 0x2B (Bits0..1 vertex_id, Bit2 prim_emit, Bit3 winding).
+ * EMIT 0x2A / SETEMIT 0x2B (Bit 22 winding, Bit 23 prim_emit,
+ * Bits 24..25 vertex_id; belegt durch das Partikelprogramm von Fantasy Life).
  * Erwartungswerte kommen aus der Azahar-Semantik, nicht aus dem Port:
  * die drei VS-Ausgaben fuellen den GS-Eingangspuffer, der GS emittiert sie in
  * der Reihenfolge der EMITs, die Primitive Assembly (Topologie Shader) bildet
@@ -2836,8 +2837,8 @@ static void test_texture_projection_cube(ArmCpu *c, unsigned char *mem)
 /* SETEMIT-Kodierung (nihstro shader_bytecode.h). */
 static uint32_t ins_setemit(uint32_t vertex_id, uint32_t prim_emit, uint32_t winding)
 {
-    return (0x2Bu << 26) | (vertex_id & 3u) | ((prim_emit & 1u) << 2) |
-           ((winding & 1u) << 3);
+    return (0x2Bu << 26) | ((vertex_id & 3u) << 24) | ((prim_emit & 1u) << 23) |
+           ((winding & 1u) << 22);
 }
 
 static uint32_t *emit_gs_program(uint32_t *p, const uint32_t *words, int n)
