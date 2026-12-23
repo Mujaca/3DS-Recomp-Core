@@ -143,11 +143,13 @@ def arm_misc_cases(rng):
 def arm_media_cases(rng):
     cases = []
     R = lambda: rng.randrange(13)
-    for m in ("uadd8", "sadd8", "usub8", "ssub8", "uqadd8", "sqadd8",
-              "uqsub8", "sqsub8", "uhadd8", "shadd8", "uhsub8", "shsub8"):
+    for m in ("uadd8", "sadd8", "usub8", "ssub8", "uqadd8", "qadd8",
+              "uqsub8", "qsub8", "uhadd8", "shadd8", "uhsub8", "shsub8"):
         _add(cases, "%s r%d, r%d, r%d" % (m, R(), R(), R()), note=m)
-    for m in ("uadd16", "sadd16", "usub16", "ssub16", "uqadd16", "sqadd16",
-              "uqsub16", "sqsub16", "uhadd16", "shadd16", "uhsub16", "shsub16"):
+    for m in ("uadd16", "sadd16", "usub16", "ssub16", "uqadd16", "qadd16",
+              "uqsub16", "qsub16", "uhadd16", "shadd16", "uhsub16", "shsub16",
+              "uasx", "sasx", "uqasx", "qasx", "uhasx", "shasx",
+              "usax", "ssax", "uqsax", "qsax", "uhsax", "shsax"):
         _add(cases, "%s r%d, r%d, r%d" % (m, R(), R(), R()), note=m)
     _add(cases, "sel r%d, r%d, r%d" % (R(), R(), R()), note="sel")
     _add(cases, "usad8 r%d, r%d, r%d" % (R(), R(), R()), note="usad8")
@@ -531,11 +533,13 @@ def thumb_mem_cases(rng):
 def thumb_media_cases(rng):
     cases = []
     R = lambda: rng.randrange(13)
-    for m in ("uadd8", "sadd8", "usub8", "ssub8", "uqadd8", "sqadd8",
-              "uqsub8", "sqsub8", "uhadd8", "shadd8", "uhsub8", "shsub8"):
+    for m in ("uadd8", "sadd8", "usub8", "ssub8", "uqadd8", "qadd8",
+              "uqsub8", "qsub8", "uhadd8", "shadd8", "uhsub8", "shsub8"):
         _add(cases, "%s r%d, r%d, r%d" % (m, R(), R(), R()), note=m)
-    for m in ("uadd16", "sadd16", "usub16", "ssub16", "uqadd16", "sqadd16",
-              "uqsub16", "sqsub16", "uhadd16", "shadd16", "uhsub16", "shsub16"):
+    for m in ("uadd16", "sadd16", "usub16", "ssub16", "uqadd16", "qadd16",
+              "uqsub16", "qsub16", "uhadd16", "shadd16", "uhsub16", "shsub16",
+              "uasx", "sasx", "uqasx", "qasx", "uhasx", "shasx",
+              "usax", "ssax", "uqsax", "qsax", "uhsax", "shsax"):
         _add(cases, "%s r%d, r%d, r%d" % (m, R(), R(), R()), note=m)
     _dsp2_cases(cases, rng, True)
     _add(cases, "sel r%d, r%d, r%d" % (R(), R(), R()), note="sel")
@@ -1068,6 +1072,20 @@ def compile_and_run(gen_c, harness_c, out_c, exe):
     return subprocess.run([exe], capture_output=True, text=True)
 
 
+# Gueltige Thumb-2-Formen, die Keystone nicht assembliert: bekannte Testluecke.
+KEYSTONE_GAPS = {"clz.w", "pkhbt", "pkhtb", "rev.w", "rev16.w", "revsh.w"}
+
+
+def _untested_media(thumb):
+    """SIMD-/DSP-Namen der Testliste, die der Assembler in keiner Form annimmt.
+
+    Solche Namen sind falsch geschrieben; ihre Faelle fielen sonst still weg."""
+    cases = (thumb_media_cases if thumb else arm_media_cases)(random.Random(1))
+    names = lambda cs: {c["asm"].split()[0].lower() for c in cs}
+    return sorted(names(cases) - names(assemble_cases(cases, thumb))
+                  - (KEYSTONE_GAPS if thumb else set()))
+
+
 def run_mode(mode, seed, count, filt):
     thumb = mode == "thumb"
     rng = random.Random((seed << 1) ^ (1 if thumb else 0))
@@ -1076,6 +1094,10 @@ def run_mode(mode, seed, count, filt):
         f = filt.lower()
         cases = [c for c in cases if f in c["asm"].lower() or f in c["note"].lower()]
     cases = assemble_cases(cases, thumb)
+    untested = _untested_media(thumb)
+    if untested:
+        print("[%s] nie assembliert, also ungeprueft: %s" % (mode, ", ".join(untested)))
+        return len(cases), 1
     for i, c in enumerate(cases):
         c["data_seed"] = (seed * 131 + i * 7 + (0x5A if thumb else 0)) & 0xFFFFFFFF
     if not cases:

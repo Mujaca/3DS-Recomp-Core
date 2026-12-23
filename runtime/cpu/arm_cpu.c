@@ -1044,6 +1044,18 @@ uint32_t arm_par16(ArmCpu *c, int op, uint32_t a, uint32_t b) {
     return res;
 }
 
+uint32_t arm_par16x(ArmCpu *c, int op, int sax, uint32_t a, uint32_t b) {
+    uint32_t x = (b >> 16) | (b << 16);
+    uint32_t add = arm_par16(c, op, a, x), ge_add = c->ge;
+    uint32_t dif = arm_par16(c, op + (PAR_USUB - PAR_UADD), a, x), ge_dif = c->ge;
+    /* ASX: oben Summe, unten Differenz; SAX umgekehrt. */
+    uint32_t hi = sax ? dif : add, lo = sax ? add : dif;
+    if (op <= PAR_SSUB)
+        c->ge = sax ? ((ge_dif & 0xCu) | (ge_add & 3u))
+                    : ((ge_add & 0xCu) | (ge_dif & 3u));
+    return (hi & 0xFFFF0000u) | (lo & 0xFFFFu);
+}
+
 uint32_t arm_sel(ArmCpu *c, uint32_t a, uint32_t b) {
     uint32_t res = 0;
     for (int i = 0; i < 4; i++) {

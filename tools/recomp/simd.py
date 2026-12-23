@@ -6,19 +6,27 @@ Die Opcodes entsprechen den Enums in runtime/arm_cpu.h.
 from . import isa
 
 SIMD8 = {"uadd8": 0, "sadd8": 1, "usub8": 2, "ssub8": 3,
-         "uqadd8": 4, "sqadd8": 5, "uqsub8": 6, "sqsub8": 7,
+         "uqadd8": 4, "qadd8": 5, "uqsub8": 6, "qsub8": 7,
          "uhadd8": 8, "shadd8": 9, "uhsub8": 10, "shsub8": 11}
 
 SIMD16 = {"uadd16": 0, "sadd16": 1, "usub16": 2, "ssub16": 3,
-          "uqadd16": 4, "sqadd16": 5, "uqsub16": 6, "sqsub16": 7,
+          "uqadd16": 4, "qadd16": 5, "uqsub16": 6, "qsub16": 7,
           "uhadd16": 8, "shadd16": 9, "uhsub16": 10, "shsub16": 11}
+
+# Austauschformen: Halbwoerter von Rm vertauscht, dann je eine Addition und
+# eine Subtraktion. Wert = (Opcode der Addition, 1 = SAX / 0 = ASX); die
+# passende Subtraktion ist immer Opcode + 2.
+SIMD16X = {"uasx": (0, 0), "sasx": (1, 0), "uqasx": (4, 0), "qasx": (5, 0),
+           "uhasx": (8, 0), "shasx": (9, 0),
+           "usax": (0, 1), "ssax": (1, 1), "uqsax": (4, 1), "qsax": (5, 1),
+           "uhsax": (8, 1), "shsax": (9, 1)}
 
 SMLA = {"smlabb": (0, 0), "smlabt": (0, 1), "smlatb": (1, 0), "smlatt": (1, 1)}
 SMUL = {"smulbb": (0, 0), "smulbt": (0, 1), "smultb": (1, 0), "smultt": (1, 1)}
 
 QADD = {"qadd": 0, "qsub": 1, "qdadd": 2, "qdsub": 3}
 
-NAMES = set(SIMD8) | set(SIMD16) | set(SMLA) | set(SMUL) | set(QADD) | {
+NAMES = set(SIMD8) | set(SIMD16) | set(SIMD16X) | set(SMLA) | set(SMUL) | set(QADD) | {
     "sel", "uxtb16", "sxtb16", "pkhbt", "pkhtb", "usat16", "ssat16",
     "usad8", "usada8", "ldrexd", "strexd", "adr",
     "smmul", "smmla", "smmls",
@@ -69,6 +77,15 @@ def emit(emitter, ins, base, ops):
             return None
         d, n, m = r
         return ["c->r[%d] = arm_par16(c, %d, c->r[%d], c->r[%d]);" % (d, SIMD16[base], n, m)]
+
+    if base in SIMD16X:
+        r = _regs(ops, 3)
+        if r is None:
+            return None
+        d, n, m = r
+        op, sax = SIMD16X[base]
+        return ["c->r[%d] = arm_par16x(c, %d, %d, c->r[%d], c->r[%d]);"
+                % (d, op, sax, n, m)]
 
     if base == "sel":
         r = _regs(ops, 3)

@@ -286,6 +286,8 @@ enum { QADD_ADD = 0, QADD_SUB, QADD_DADD, QADD_DSUB };
 
 uint32_t arm_par8(ArmCpu *c, int op, uint32_t a, uint32_t b);
 uint32_t arm_par16(ArmCpu *c, int op, uint32_t a, uint32_t b);
+/* Austauschformen (ASX/SAX); op ist der PAR_*ADD-Opcode. */
+uint32_t arm_par16x(ArmCpu *c, int op, int sax, uint32_t a, uint32_t b);
 uint32_t arm_sel(ArmCpu *c, uint32_t a, uint32_t b);
 uint32_t arm_ext16(int is_signed, uint32_t v, int rot8);
 uint32_t arm_pack16(int keep_low, uint32_t a, uint32_t b, int shift, int asr);
