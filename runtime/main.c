@@ -673,7 +673,8 @@ int main(int argc, char **argv) {
                 unsigned gnow = hle_gsp_guest_frames();
                 int stalled = (gnow == stall_last);
                 stall_last = gnow;
-                if (getenv("HLE_STALLDUMP") && stalled) {
+                if (getenv("HLE_STALLDUMP") &&
+                    (stalled || strcmp(getenv("HLE_STALLDUMP"), "all") == 0)) {
                     int ti;
                     for (ti = 0; ti < 16; ti++)
                         if (arm_thread_last_pc[ti] != 0u) {

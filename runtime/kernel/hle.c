@@ -5823,6 +5823,8 @@ static DWORD WINAPI idle_thread(LPVOID p) {
  *   * bereit, aber nicht gewaehlt: der Leerlauf-Thread haelt den Stab, waehrend
  *     ein Gast-Thread seit >= 2 Pruefungen bereit ist;
  *   * kein Fortschritt: seit 2 s kein Gast-Block -> Zustand aller Threads.
+ * HLE_STALLDUMP=all gibt den Zustand zusaetzlich alle 5 s aus, auch ohne
+ * Stillstand (einzelner haengender Thread, waehrend das Spiel weiterlaeuft).
  * Liest Kernel-Zustand ohne Synchronisation (nur Diagnose, kein Gastzustand). */
 static const char *sched_state_name(LONG st) {
     switch (st) {
@@ -5856,7 +5858,9 @@ static void sched_dump(FILE *f, const char *why) {
 
 static DWORD WINAPI sched_watchdog(LPVOID p) {
     unsigned long long last = 0;
-    int still = 0, reported = 0;
+    int still = 0, reported = 0, ticks = 0;
+    const char *mode = getenv("HLE_STALLDUMP");
+    int all = mode != NULL && strcmp(mode, "all") == 0;
     static long long prev_qseq[SCHED_MAX];
     static unsigned char prev_ready[SCHED_MAX];
     (void)p;
@@ -5865,6 +5869,7 @@ static DWORD WINAPI sched_watchdog(LPVOID p) {
         int stuck = -1;
         Sleep(500);
         now = guest_ns();
+        if (all && ++ticks % 10 == 0) sched_dump(stderr, "Zwischenstand");
         for (int i = 0; i < SCHED_MAX; i++) {
             SchedThread *s = &g_sched[i];
             int r;
@@ -6419,10 +6424,11 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
             c->r[1] = h;
             return 0;
         }
-        case 0x1B: { /* SetTimer(handle, initial_ns, interval_ns) */
+        case 0x1B: { /* SetTimer(handle, initial_ns, interval_ns): SVC-ABI
+                        (Azahar svc_wrapper.h) Startwert r2:r3, Intervall r1:r4. */
             Handle *hh = get_handle(c->r[0]);
-            int64_t initial = (int64_t)((uint64_t)c->r[1] | ((uint64_t)c->r[2] << 32));
-            int64_t interval = (int64_t)((uint64_t)c->r[3] | ((uint64_t)c->r[4] << 32));
+            int64_t initial = (int64_t)((uint64_t)c->r[2] | ((uint64_t)c->r[3] << 32));
+            int64_t interval = (int64_t)((uint64_t)c->r[1] | ((uint64_t)c->r[4] << 32));
             if (hh == NULL || hh->kind != HK_TIMER) return RESULT_INVALID_HANDLE;
             if (initial < 0 || interval < 0) return RESULT_OUT_OF_RANGE;
             /* Azahar Timer::Set laesst den Signalzustand unveraendert.
