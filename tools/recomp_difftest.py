@@ -1261,6 +1261,18 @@ def _cf_cases():
             (0x1c, (0x100038).to_bytes(4, "little"))],
         regs={"r0": 1, "r1": 1})
 
+    # Dieselbe Tabelle in per `b` angehaengtem Code, weiter als 64 KiB vom
+    # Funktionsanfang: die Faelle muessen lokale Spruenge bleiben (Register
+    # und Stack des Rahmens werden erst danach zurueckgeholt).
+    _cf("arm_ldrlo_pc_table_fern", [("push {r4, lr}\nmov r4, r0\nb 0x112000\n"),
+        (0x12000, "cmp r1, #2\nldrlo pc, [pc, r1, lsl #2]\npop {r4, pc}\n"
+                  "nop\nnop\n"                 # Platz fuer die Tabelle
+                  "add r0, r4, #10\npop {r4, pc}\n"
+                  "add r0, r4, #20\npop {r4, pc}\n"),
+    ], raw=[(0x1200C, (0x112014).to_bytes(4, "little")),
+            (0x12010, (0x11201C).to_bytes(4, "little"))],
+        regs={"r0": 1, "r1": 1})
+
     # --- ARM: Rueckkehr ueber ldm sp!, {.., pc} (Tail-epilog) -------------
     _cf("arm_ldm_pc", [("".join([
         "push {r4, r5, lr}\n",
@@ -1562,6 +1574,7 @@ def main(argv=None):
         n, fail = run_control_flow(
             args.seed, None,
             only={"arm_bxeq_fallthrough", "arm_addpc_table",
+                  "arm_ldrls_pc_table", "arm_ldrlo_pc_table_fern",
                   "thumb_tbb", "thumb_tbh_large"})
         total += n
         fails += fail

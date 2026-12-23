@@ -256,6 +256,7 @@ class Emitter:
         self.func = func_addr
         self.thumb = thumb
         self.block_labels = None   # set of local block addresses (for ldr pc)
+        self.jump_tables = {}      # Adresse von `ldr pc,[pc,rN,lsl #2]` -> lokale Ziele
         self.pc_targets = None     # alle Instruktionsadressen (indirekte PC-Ziele)
         self.ret_bx = set()        # bx-Adressen mit Rueckkehrziel aus dem Stack
         self.pseudo_calls = {}     # {adresse: LR-Fortsetzung} (scan.pseudo_call_info)
@@ -311,8 +312,7 @@ class Emitter:
         labs = []
         src = self.pc_targets if self.pc_targets else self.block_labels
         if src:
-            labs = sorted(a for a in src
-                          if self.func <= a < self.func + 0x10000)
+            labs = sorted(src)
         if labs:
             lines.append("  switch (c->r[15]) {")
             for a in labs:
@@ -597,9 +597,10 @@ class Emitter:
             lines.append("  c->t = t & 1u;")
             src = self.pc_targets if self.pc_targets else self.block_labels
             labs = []
-            if src:
-                labs = sorted(a for a in src
-                              if self.func <= a < self.func + 0x10000)
+            if ins.address in self.jump_tables:
+                labs = self.jump_tables[ins.address]
+            elif src:
+                labs = sorted(src)
             if labs:
                 lines.append("  switch (c->r[15]) {")
                 for a in labs:
@@ -1281,8 +1282,7 @@ class Emitter:
         labs = []
         src = self.pc_targets if self.pc_targets else self.block_labels
         if src:
-            labs = sorted(a for a in src
-                          if self.func <= a < self.func + 0x10000)
+            labs = sorted(src)
         lines.append("  c->r[15] = t & ~1u; c->t = 1u;")
         if labs:
             lines.append("  switch (c->r[15]) {")

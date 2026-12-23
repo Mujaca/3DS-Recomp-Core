@@ -446,12 +446,34 @@ def has_pc_relative_lr(fn):
     return False
 
 
-def has_indirect_pc(fn):
+def jump_tables(fn, data):
+    """{Adresse: [Ziele]} der `ldr pc,[pc,rN,lsl #2]`-Tabellen der Funktion.
+
+    Die Ziele stehen statisch fest und sind beim Dekodieren Bloecke geworden,
+    auch wenn sie weit vom Funktionsanfang liegen (per `b` angehaengter Code).
+    """
+    out = {}
+    if data is None:
+        return out
+    labels = set(b.addr for b in fn.blocks)
+    for blk in fn.blocks:
+        for ins in blk.insns:
+            if ins.id != A.ARM_INS_LDR or not scanmod.op0_is_pc(ins):
+                continue
+            targets, _ = scanmod.ldr_pc_table(data, ins, fn.thumb)
+            local = sorted({t for t, _ in targets if t in labels})
+            if local:
+                out[ins.address] = local
+    return out
+
+
+def has_indirect_pc(fn, static=()):
     """True, wenn die Funktion PC aus einem Register/Speicher setzt.
 
     `mov pc, lr` ist eine Rueckkehr und braucht keine dynamische Tabelle;
     alle anderen PC-Schreibweisen (ldr pc, add pc, mov pc, rN) koennen auf
-    beliebige Instruktionen der Funktion zeigen.
+    beliebige Instruktionen der Funktion zeigen. Ausgenommen sind Tabellen
+    mit bekannten Zielen (`static`, siehe jump_tables).
     """
     import capstone.arm as A
     for blk in fn.blocks:
@@ -464,6 +486,8 @@ def has_indirect_pc(fn):
                     continue
                 if ins.id == A.ARM_INS_MOV and len(ops) > 1 and \
                         isa.reg_num(ops[1]) == 14:
+                    continue
+                if ins.address in static:
                     continue
                 return True
     return False
@@ -605,7 +629,8 @@ def generate(res, path, max_funcs=None, trace=False, data=None):
         fn.blocks = [uniq[a] for a in sorted(uniq)]
         em = emit.Emitter(fn.addr, fn.thumb)
         em.block_labels = set(b.addr for b in fn.blocks)
-        if has_indirect_pc(fn):
+        em.jump_tables = jump_tables(fn, data)
+        if has_indirect_pc(fn, em.jump_tables):
             em.pc_targets = set(i.address for b in fn.blocks for i in b.insns)
         out.append("void fn_%08X(ArmCpu *c) {" % u32(fn.addr))
         # Hook-Pruefung vor dem ersten Block: zaehlt keinen Gast-Block
