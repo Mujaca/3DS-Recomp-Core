@@ -45,11 +45,18 @@ static const char *k_hlsl_present =
     "  o.uv = lerp(src.xy, src.zw, t);\n"
     "  return o;\n"
     "}\n"
-    /* m.x: 0 = Kanvas abtasten (Fenster), 1 = Anzeigeflaeche (gedreht,
+    /* m.x: 0 = Kanvas abtasten (Fenster), Deckkraft m.y, m.z x m.z Proben je
+       Pixel (starkes Verkleinern: sonst fallen Zeilen aus), 4 = Farbe src, 1 = Anzeigeflaeche (gedreht,
        m.y = rows*s, Ursprung m.zw), 2 = natives CPU-Bild (m.y = s) */
     "float4 QuadPS(V i) : SV_Target {\n"
     "  if (m.x == 3u) return tsrc.Sample(samp, i.uv);\n"
-    "  if (m.x == 0u) return float4(tsrc.Sample(samp, i.uv).rgb, 1);\n"
+    "  if (m.x == 4u) return src;\n"
+    "  if (m.x == 0u) {\n"
+    "    float2 d = float2(ddx(i.uv.x), ddy(i.uv.y)) / m.z; float3 c = 0;\n"
+    "    [loop] for (uint k = 0; k < m.z * m.z; k++)\n"
+    "      c += tsrc.SampleLevel(samp, i.uv + d * (float2(k % m.z, k / m.z) + 0.5 - 0.5 * m.z), 0).rgb;\n"
+    "    return float4(c / (m.z * m.z), asfloat(m.y));\n"
+    "  }\n"
     "  int2 p = int2(i.pos.xy) - int2(m.zw);\n"
     "  if (m.x == 1u) return float4(tsrc.Load(int3((int)m.y - 1 - p.y, p.x, 0)).rgb, 1);\n"
     "  return float4(tsrc.Load(int3(int2(i.pos.xy) / (int)m.y, 0)).rgb, 1);\n"
@@ -413,6 +420,18 @@ static void ndc_rect(float out[4], double x, double y, double w, double h, int t
     out[3] = (float)(1.0 - (y + h) / th * 2.0);
 }
 
+/* Einfarbiges Rechteck (Rahmen), unter dc_setup mit g_bs_alpha. */
+static void fill_rect(int x, int y, int w, int h, int cw, int ch, const float color[4])
+{
+    PCb cb;
+    memset(&cb, 0, sizeof(cb));
+    ndc_rect(cb.dst, x, y, w, h, cw, ch);
+    memcpy(cb.src, color, sizeof(cb.src));
+    cb.m[0] = 4u;
+    set_cb(&cb);
+    ID3D11DeviceContext_Draw(g_dc, 4, 0);
+}
+
 static void dc_execute(void)
 {
     ID3D11CommandList *cl = NULL;
@@ -712,14 +731,30 @@ int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
         cb.src[2] = (float)(src_x + src_w) / (float)g_cw;
         cb.src[3] = (float)(src_y + src_h) / (float)g_ch;
         cb.m[0] = 0u;
+        memcpy(&cb.m[1], &views[k].alpha, sizeof(float));
+        cb.m[2] = 1u;
+        while (cb.m[2] < 8u && ratio * cb.m[2] < 0.5) cb.m[2]++;
+        ID3D11DeviceContext_OMSetBlendState(g_dc, views[k].alpha < 1.0f ? g_bs_alpha : g_bs,
+                                            NULL, 0xFFFFFFFFu);
         set_cb(&cb);
         ID3D11DeviceContext_PSSetSamplers(g_dc, 0, 1, &smp);
         ID3D11DeviceContext_PSSetShaderResources(g_dc, 0, 1, &g_canvas_srv);
         ID3D11DeviceContext_Draw(g_dc, 4, 0);
+        if (views[k].frame) {
+            const float col[4] = { 0.1f, 0.07f, 0.05f, 0.85f * views[k].alpha };
+            int t = (dst_h + 150) / 200;            /* 1 bis wenige Pixel */
+            if (t < 1) t = 1;
+            ID3D11DeviceContext_OMSetBlendState(g_dc, g_bs_alpha, NULL, 0xFFFFFFFFu);
+            fill_rect(dst_x - t, dst_y - t, dst_w + 2 * t, t, cw, ch, col);
+            fill_rect(dst_x - t, dst_y + dst_h, dst_w + 2 * t, t, cw, ch, col);
+            fill_rect(dst_x - t, dst_y, t, dst_h, cw, ch, col);
+            fill_rect(dst_x + dst_w, dst_y, t, dst_h, cw, ch, col);
+        }
     }
     for (k = 0; g_have_frame && g_ovl_on && k < nviews; k++) {
         const HwpView *v = &views[k];
         double sx = (double)v->dst_w / v->src_w, sy = (double)v->dst_h / v->src_h;
+        if (!v->overlay) continue;
         if (g_ovl_rect[0] < v->src_x || g_ovl_rect[1] < v->src_y ||
             g_ovl_rect[0] + g_ovl_rect[2] > v->src_x + v->src_w ||
             g_ovl_rect[1] + g_ovl_rect[3] > v->src_y + v->src_h) continue;

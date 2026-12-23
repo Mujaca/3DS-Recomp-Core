@@ -103,6 +103,29 @@ int main(void) {
     check_int("vp320x240.y", v.y, 0);
 
     {
+        /* Kleiner Touchscreen 320x240 auf 400x240 (Anordnung pip) */
+        WinPip p = {50, WIN_PIP_TOP_RIGHT, 6, 100};
+        double x, y, z;
+        int pos;
+        win_pip_place(&p, 400, 240, 320, 240, &x, &y, &z);
+        check_int("pip50.scale*1000", (int)(z * 1000 + 0.5), 500);
+        check_int("pip50.x", (int)(x + 0.5), 234);
+        check_int("pip50.y", (int)(y + 0.5), 6);
+        p.pos = WIN_PIP_BOTTOM_LEFT;
+        win_pip_place(&p, 400, 240, 320, 240, &x, &y, &z);
+        check_int("pip50.bl.x", (int)(x + 0.5), 6);
+        check_int("pip50.bl.y", (int)(y + 0.5), 114);
+        /* grosses Bild mit grossem Abstand bleibt ganz auf dem Schirm */
+        for (pos = 0; pos < WIN_PIP_POS_N; pos++) {
+            WinPip q = {95, 0, 40, 100};
+            q.pos = pos;
+            win_pip_place(&q, 400, 240, 320, 240, &x, &y, &z);
+            check_int("pip95.passt", x >= 0 && y >= 0 && x + 320 * z <= 400.001 &&
+                      y + 240 * z <= 240.001, 1);
+        }
+    }
+
+    {
         /* --press: alte Syntax (Host-Frames) und Gast-Praefix g. */
         PressEv ev[PRESS_MAX];
         int n = press_spec_parse("start@300:10,a@600,touch@9000:20:160:120,"

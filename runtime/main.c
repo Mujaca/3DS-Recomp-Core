@@ -251,9 +251,9 @@ static int choose_language(int det) {
 }
 
 static int present_pane(const WinPresentInfo *in) {
-    HwpView v[2];
+    HwpView v[WIN_MAX_VIEWS];
     int i;
-    for (i = 0; i < in->nviews && i < 2; i++) {
+    for (i = 0; i < in->nviews && i < WIN_MAX_VIEWS; i++) {
         const WinView *w = &in->views[i];
         v[i].dst_x = w->vp.x;
         v[i].dst_y = w->vp.y;
@@ -263,6 +263,9 @@ static int present_pane(const WinPresentInfo *in) {
         v[i].src_y = w->src_y;
         v[i].src_w = w->src_w;
         v[i].src_h = w->src_h;
+        v[i].alpha = w->alpha;
+        v[i].frame = w->frame;
+        v[i].overlay = w->overlay;
     }
     return hwp_present(in->hwnd, in->client_w, in->client_h, v, i, in->status, in->nstatus);
 }
@@ -459,7 +462,10 @@ static void options_input(HleHidInput *hi, const WinInput *wi, int det) {
         in.mdown = 1;
     }
     if (!det) {
+        static int held;
         int x, y, inside, down;
+        if (wi->touch_view && !held && !opt_is_open()) win_pip_cycle();
+        held = wi->touch_view;
         in.menu |= wi->menu || win_key_held(VK_ESCAPE) || win_key_held(VK_F1);
         in.confirm = win_key_held(VK_RETURN);
         if (!in.mdown && win_mouse_touch(&x, &y, &inside, &down) && inside) {
@@ -684,7 +690,7 @@ int main(int argc, char **argv) {
 #endif
     if (renderer_hw) gpu_pica_set_render_hw(1);
 
-    if (det) win_set_no_activate(1);
+    if (det || g_live != NULL) win_set_no_activate(1);
     if (!win_open(FB_W, FB_H, GAME_TITLE)) {
         return fatal(3, "Fenster konnte nicht geoeffnet werden");
     }

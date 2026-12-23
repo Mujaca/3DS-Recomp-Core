@@ -13,13 +13,14 @@ typedef struct { const wchar_t *de, *en; } Txt;
 static int g_de;
 static const wchar_t *tr(const Txt *t) { return g_de ? t->de : t->en; }
 
-enum { TAB_VIEW, TAB_GAME, TAB_KEYS, TAB_N };
+enum { TAB_VIEW, TAB_TOUCH, TAB_GAME, TAB_KEYS, TAB_N };
 static const Txt k_tabs[TAB_N] = {
-    { L"Anzeige", L"Display" }, { L"Spiel", L"Game" }, { L"Tasten", L"Controls" },
+    { L"Anzeige", L"Display" }, { L"Touch", L"Touch" }, { L"Spiel", L"Game" }, { L"Tasten", L"Controls" },
 };
 
 enum {
     R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FPS,
+    R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA,
     R_VOLUME, R_LANG, R_PAD, R_N
 };
 static const struct { int tab; Txt name, help; } k_rows[R_N] = {
@@ -35,6 +36,16 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"Gl\u00e4ttet Texturen, ab Aufl\u00f6sung 2x", L"Smooths textures, from resolution 2x" } },
     { TAB_VIEW, { L"Bildrate anzeigen", L"Show frame rate" },
       { L"FPS des Spiels oben links", L"Game FPS in the top left corner" } },
+    { TAB_TOUCH, { L"Klein im Hauptbild", L"Small overlay" },
+      { L"", L"" } },                   /* Hilfe mit der Taste: pip_help */
+    { TAB_TOUCH, { L"Gr\u00f6\u00dfe", L"Size" },
+      { L"H\u00f6he im Vergleich zum Hauptbild", L"Height relative to the main screen" } },
+    { TAB_TOUCH, { L"Position", L"Position" },
+      { L"Ecke oder Rand des Hauptbilds", L"Corner or edge of the main screen" } },
+    { TAB_TOUCH, { L"Abstand zum Rand", L"Margin" },
+      { L"0 = direkt am Bildrand", L"0 = right at the edge" } },
+    { TAB_TOUCH, { L"Deckkraft", L"Opacity" },
+      { L"Weniger = das Hauptbild scheint durch", L"Less = the main screen shines through" } },
     { TAB_GAME, { L"Lautst\u00e4rke", L"Volume" },
       { L"Lautst\u00e4rke des ganzen Spiels", L"Volume of the whole game" } },
     { TAB_GAME, { L"Sprache", L"Language" },
@@ -48,9 +59,15 @@ static const Txt k_layouts[WIN_LAYOUT_N] = {
     { L"\u00dcbereinander", L"Stacked" },
     { L"Nebeneinander", L"Side by side" },
     { L"Oben gro\u00df", L"Large top screen" },
+    { L"Touch im Bild", L"Touch overlay" },
     { L"Zwei Fenster", L"Two windows" },
 };
-static const char *k_layout_ini[WIN_LAYOUT_N] = { "single", "side", "large", "split" };
+static const char *k_layout_ini[WIN_LAYOUT_N] = { "single", "side", "large", "pip", "split" };
+static const Txt k_pip_pos[WIN_PIP_POS_N] = {
+    { L"Oben rechts", L"Top right" }, { L"Unten rechts", L"Bottom right" },
+    { L"Unten Mitte", L"Bottom centre" }, { L"Unten links", L"Bottom left" },
+    { L"Oben links", L"Top left" }, { L"Oben Mitte", L"Top centre" },
+};
 static const struct { int id; const char *ini; const wchar_t *name; } k_lang[] = {
     { 1, "en", L"English" }, { 3, "de", L"Deutsch" }, { 2, "fr", L"Fran\u00e7ais" },
     { 4, "it", L"Italiano" }, { 5, "es", L"Espa\u00f1ol" },
@@ -65,7 +82,7 @@ static const struct { int id; const char *ini; const wchar_t *name; } k_lang[] =
 #define ROWS_VISIBLE 6
 #define TAB_Y 27.0f
 #define TAB_H 20.0f
-#define TAB_W 96.0f
+#define TAB_W 71.0f
 #define VAL_X 170.0f                    /* Wertefeld bis zum rechten Rand */
 #define FOOT_Y 220.0f
 
@@ -129,6 +146,7 @@ static int row_enabled(int id)
     if (id == R_RES) return hwp_active();
     if (id == R_FILTER) return hwp_active() && hw_scale() > 1;
     if (id == R_SIZE) return !win_fullscreen();
+    if (id >= R_PIP_SIZE && id <= R_PIP_ALPHA) return win_layout() == WIN_LAYOUT_PIP;
     return 1;
 }
 
@@ -160,6 +178,13 @@ static void row_value(int id, wchar_t *out, size_t n)
             break;
         }
         case R_FPS: swprintf(out, n, L"%ls", tr(win_fps_overlay() ? &k_on : &k_off)); break;
+        case R_PIP:
+            swprintf(out, n, L"%ls", tr(win_layout() == WIN_LAYOUT_PIP ? &k_on : &k_off));
+            break;
+        case R_PIP_SIZE: swprintf(out, n, L"%d %%", win_pip().size); break;
+        case R_PIP_POS: swprintf(out, n, L"%ls", tr(&k_pip_pos[win_pip().pos])); break;
+        case R_PIP_MARGIN: swprintf(out, n, L"%d", win_pip().margin); break;
+        case R_PIP_ALPHA: swprintf(out, n, L"%d %%", win_pip().opacity); break;
         case R_VOLUME: swprintf(out, n, L"%d %%", host_audio_volume()); break;
         case R_LANG: swprintf(out, n, L"%ls", k_lang[lang_index()].name); break;
         case R_PAD: swprintf(out, n, L"%ls", tr(win_gamepad() ? &k_on : &k_off)); break;
@@ -167,9 +192,23 @@ static void row_value(int id, wchar_t *out, size_t n)
     }
 }
 
+static void set_layout(int layout)
+{
+    win_set_layout(layout);
+    win_config_set("display", "layout", k_layout_ini[win_layout()]);
+}
+
+/* Regler haben zwei Enden: A stellt sie nicht weiter. */
+static int is_slider(int id)
+{
+    return id == R_VOLUME || id == R_PIP_SIZE || id == R_PIP_MARGIN || id == R_PIP_ALPHA;
+}
+
 /* Einen Wert um dir (-1/+1) weiterstellen, anwenden und speichern. */
 static void row_step(int id, int dir)
 {
+    static int before_pip = WIN_LAYOUT_STACKED;
+    WinPip pip = win_pip();
     char v[32];
     int i;
     if (!row_enabled(id)) return;
@@ -182,9 +221,23 @@ static void row_step(int id, int dir)
             win_config_set("display", "fullscreen", win_fullscreen() ? "1" : "0");
             break;
         case R_LAYOUT:
-            win_set_layout((win_layout() + dir + WIN_LAYOUT_N) % WIN_LAYOUT_N);
-            win_config_set("display", "layout", k_layout_ini[win_layout()]);
+            set_layout((win_layout() + dir + WIN_LAYOUT_N) % WIN_LAYOUT_N);
             break;
+        case R_PIP:
+            if (win_layout() == WIN_LAYOUT_PIP) {
+                set_layout(before_pip);
+            } else {
+                before_pip = win_layout();
+                set_layout(WIN_LAYOUT_PIP);
+            }
+            break;
+        case R_PIP_SIZE: pip.size += 5 * dir; win_set_pip(pip); break;
+        case R_PIP_POS:
+            pip.pos = (pip.pos + dir + WIN_PIP_POS_N) % WIN_PIP_POS_N;
+            win_set_pip(pip);
+            break;
+        case R_PIP_MARGIN: pip.margin += 2 * dir; win_set_pip(pip); break;
+        case R_PIP_ALPHA: pip.opacity += 10 * dir; win_set_pip(pip); break;
         case R_RES:
             i = (hw_scale() - 1 + dir + 4) % 4 + 1;
             hwp_set_scale(i);
@@ -239,6 +292,7 @@ static void close_menu(void)
     g_open = 0;
     g_capture = 0;
     g_block = 1;
+    win_set_menu_view(0);
 }
 
 static void open_menu(void)
@@ -246,6 +300,7 @@ static void open_menu(void)
     g_open = 1;
     g_capture = 0;
     set_tab(TAB_VIEW);
+    win_set_menu_view(1);
 }
 
 void opt_open(void) { open_menu(); }
@@ -316,7 +371,7 @@ int opt_frame(const OptInput *in)
         if (g_tab == TAB_KEYS) {
             win_key_take_any();
             g_capture = 1;
-        } else if (row_id(g_sel) != R_VOLUME) {
+        } else if (!is_slider(row_id(g_sel))) {
             row_step(row_id(g_sel), 1);
         }
     }
@@ -378,6 +433,7 @@ static void paint_row(int i, int idx)
             { "DOWN", { L"Steuerkreuz unten", L"D-pad down" } },
             { "LEFT", { L"Steuerkreuz links", L"D-pad left" } },
             { "RIGHT", { L"Steuerkreuz rechts", L"D-pad right" } },
+            { "TOUCH_VIEW", { L"Touch klein/gro\u00df/aus", L"Touch small/big/off" } },
             { "CIRCLE_UP", { L"Laufen: oben", L"Move up" } },
             { "CIRCLE_DOWN", { L"Laufen: unten", L"Move down" } },
             { "CIRCLE_LEFT", { L"Laufen: links", L"Move left" } },
@@ -417,6 +473,7 @@ static void paint(void)
     static const Txt pc_title = { L"PC-Optionen", L"PC Options" };
     static const Txt keys_help = { L"A oder Klick: neue Taste vergeben", L"A or click: assign a new key" };
     static const Txt close = { L"Schlie\u00dfen", L"Close" };
+    wchar_t help[96];
     int i, n;
     mp_clear();
     if (!g_open) {
@@ -450,8 +507,19 @@ static void paint(void)
         mp_box(311, ROW_Y, 5, 150, 2.5f, C_BROWN, 0.4f);
         mp_box(311, ROW_Y + (150.0f - h) * g_top / (n - ROWS_VISIBLE), 5, h, 2.5f, C_GOLD, 1.0f);
     }
-    mp_text(ROW_X, 210, 11, MP_LEFT, C_TEXT, 1.0f,
-            g_tab == TAB_KEYS ? tr(&keys_help) : tr(&k_rows[row_id(g_sel)].help));
+    if (g_tab != TAB_KEYS && row_id(g_sel) == R_PIP) {
+        static const Txt h = { L"Im Spiel umschalten (klein, gro\u00df, aus): %hs",
+                               L"Switch in game (small, big, off): %hs" };
+        char kn[16] = "-";
+        for (i = 0; i < win_keymap_count(); i++)
+            if (strcmp(win_keymap_name(i), "TOUCH_VIEW") == 0)
+                win_key_name(win_keymap_vk(i), kn, sizeof(kn));
+        swprintf(help, 96, tr(&h), kn);
+    } else {
+        swprintf(help, 96, L"%ls",
+                 g_tab == TAB_KEYS ? tr(&keys_help) : tr(&k_rows[row_id(g_sel)].help));
+    }
+    mp_text(ROW_X, 210, 11, MP_LEFT, C_TEXT, 1.0f, help);
     mp_box(-4, FOOT_Y, 328, 24, 0, C_BROWN, 0.55f);
     mp_box(218, FOOT_Y + 2, 16, 16, 8, C_GOLD, 1.0f);
     mp_text(226, FOOT_Y + 10, 12, MP_CENTER, C_BROWN, 1.0f, L"B");
@@ -475,6 +543,8 @@ const uint8_t *opt_image(unsigned *serial)
     else if (g_open) {
         int w = 0, h = 0;
         win_client_size(&w, &h);
+        n += snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d ", win_pip().size,
+                      win_pip().pos, win_pip().margin, win_pip().opacity);
         snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d %d %d %d %d %d", w, h,
                  win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter(),
                  win_fps_overlay(), host_audio_volume(), g_lang, win_gamepad());

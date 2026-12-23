@@ -27,10 +27,29 @@ int win_fps_overlay(void);
 
 /* Anordnung der Bildschirme (port.ini [display] layout), jederzeit
  * umschaltbar: untereinander (single), nebeneinander (side), oberer gross
- * mit kleinem unteren daneben (large), je Bildschirm ein Fenster (split). */
-enum { WIN_LAYOUT_STACKED, WIN_LAYOUT_SIDE, WIN_LAYOUT_LARGE, WIN_LAYOUT_SPLIT, WIN_LAYOUT_N };
+ * mit kleinem unteren daneben (large), unterer klein auf dem oberen (pip),
+ * je Bildschirm ein Fenster (split). */
+enum { WIN_LAYOUT_STACKED, WIN_LAYOUT_SIDE, WIN_LAYOUT_LARGE, WIN_LAYOUT_PIP, WIN_LAYOUT_SPLIT,
+       WIN_LAYOUT_N };
 int win_layout(void);
 void win_set_layout(int layout);
+/* Kleiner Touchscreen auf dem oberen Bildschirm (Anordnung pip), port.ini
+ * [display] pip_size, pip_pos, pip_margin, pip_opacity. */
+enum { WIN_PIP_TOP_RIGHT, WIN_PIP_BOTTOM_RIGHT, WIN_PIP_BOTTOM, WIN_PIP_BOTTOM_LEFT,
+       WIN_PIP_TOP_LEFT, WIN_PIP_TOP, WIN_PIP_POS_N };
+typedef struct {
+    int size;                 /* Hoehe in Prozent des oberen Bildschirms, 20..100 */
+    int pos;                  /* WIN_PIP_* */
+    int margin;               /* Abstand zum Rand in Pixeln des oberen Bildschirms, 0..40 */
+    int opacity;              /* Deckkraft in Prozent, 20..100 */
+} WinPip;
+WinPip win_pip(void);
+void win_set_pip(WinPip v);   /* begrenzt, wirkt sofort, steht danach in port.ini */
+/* Im Spiel umschalten: klein, gross, aus, klein ... (nur Anordnung pip) */
+void win_pip_cycle(void);
+/* Solange das Optionsmenue offen ist: es braucht mehr Platz, als der untere
+ * Bildschirm in den Anordnungen large und pip hat. */
+void win_set_menu_view(int on);
 int win_fullscreen(void);
 void win_set_fullscreen(int on);
 /* Clientgroesse des (ersten) Fensters; win_size_step stellt auf die
@@ -75,6 +94,23 @@ static inline WinViewport win_fit_viewport(int client_w, int client_h,
     return v;
 }
 
+/* Lage (lx, ly) und Massstab des kleinen Bildschirms bw x bh auf dem grossen
+ * tw x th. Der Abstand schrumpft, wenn beides zusammen nicht passt. */
+static inline void win_pip_place(const WinPip *p, int tw, int th, int bw, int bh,
+                                 double *lx, double *ly, double *s) {
+    double w, h, mx = p->margin, my = p->margin;
+    *s = p->size / 100.0 * th / bh;
+    if (bw * *s > tw) *s = (double)tw / bw;
+    w = bw * *s;
+    h = bh * *s;
+    if (mx > (tw - w) / 2) mx = (tw - w) / 2;
+    if (my > (th - h) / 2) my = (th - h) / 2;
+    *lx = p->pos == WIN_PIP_TOP_LEFT || p->pos == WIN_PIP_BOTTOM_LEFT ? mx
+        : p->pos == WIN_PIP_TOP || p->pos == WIN_PIP_BOTTOM ? (tw - w) / 2 : tw - w - mx;
+    *ly = p->pos == WIN_PIP_TOP_LEFT || p->pos == WIN_PIP_TOP || p->pos == WIN_PIP_TOP_RIGHT
+        ? my : th - h - my;
+}
+
 /* Bildausgabe ueber eine andere API (M17: D3D11-Swapchain des
  * HW-Renderers, runtime/gpu/hw_present.c). Ist ein Hook gesetzt, ruft
  * WM_PAINT ihn je Fenster auf; gibt er 0 zurueck, zeichnet das Fenster wie
@@ -83,7 +119,12 @@ static inline WinViewport win_fit_viewport(int client_w, int client_h,
 typedef struct {
     WinViewport vp;                    /* Zielrechteck im Clientbereich */
     int src_x, src_y, src_w, src_h;    /* Kanvas-Ausschnitt (native Pixel) */
+    float alpha;                       /* Deckkraft 0..1 */
+    int frame;                         /* 1 = duenner dunkler Rahmen */
+    int overlay;                       /* 1 = Optionsmenue/-Knopf hier zeigen */
+    int nomouse;                       /* 1 = nur Anzeige */
 } WinView;
+#define WIN_MAX_VIEWS 3
 typedef struct {
     void *hwnd;
     int pane;
@@ -112,6 +153,7 @@ typedef struct {
     int touch_pressed;
     int touch_x, touch_y;            /* Pixel im unteren Screen */
     int menu;                        /* Gamepad: rechter Stick gedrueckt */
+    int touch_view;                  /* Taste TOUCH_VIEW / linker Stick gedrueckt */
 } WinInput;
 
 void win_set_touch_rect(int x, int y, int w, int h);

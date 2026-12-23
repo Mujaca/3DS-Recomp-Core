@@ -52,12 +52,15 @@ int hwp_frame(const unsigned char *mem, size_t mem_size, const HwpScreen scr[2],
 typedef struct {
     int dst_x, dst_y, dst_w, dst_h;
     int src_x, src_y, src_w, src_h;
+    float alpha;        /* Deckkraft 0..1 */
+    int frame;          /* 1 = duenner dunkler Rahmen */
+    int overlay;        /* 1 = hwp_set_overlay hier zeigen */
 } HwpView;
 int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
                 const char *const *lines, int nlines);
 
 /* Bild (w x h RGBA, nicht vormultipliziert) ueber das Kanvasrechteck x, y,
- * cw, ch legen, in jedem Ausschnitt, der es enthaelt (Optionsmenue). Es
+ * cw, ch legen, in jedem Ausschnitt mit overlay, der es enthaelt (Optionsmenue). Es
  * wird in Fensteraufloesung gezeichnet. Kopiert nur bei neuem serial;
  * rgba == NULL blendet es aus. */
 void hwp_set_overlay(const uint8_t *rgba, int w, int h, unsigned serial,

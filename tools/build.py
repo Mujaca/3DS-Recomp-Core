@@ -208,6 +208,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", required=True)
     ap.add_argument("--no-gen", action="store_true")
+    ap.add_argument("--exe", help="Ausgabedatei statt <spielordner>/out/port.exe "
+                    "(z. B. waehrend das Spiel laeuft)")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 4) - 2)))
     a = ap.parse_args()
     t0 = time.time()
@@ -247,7 +249,8 @@ def main():
     n = compile_all(jobs, a.jobs, digest(text, read(os.path.join(os.path.dirname(zig()), "__init__.py"))),
                     Headers(RUNTIME, LUA_DIR, port))
     t2 = time.time()
-    exe = os.path.join(game_dir, "out", "port.exe")
+    exe = (os.path.abspath(a.exe) if a.exe else
+           os.path.join(game_dir, "out", "port.exe"))
     p = subprocess.run([zig(), "cc"] + [j[1] for j in jobs] + ["-o", exe] + LIBS,
                        capture_output=True, text=True)
     if p.returncode != 0:
