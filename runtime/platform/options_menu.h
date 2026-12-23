@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 typedef struct {
-    int up, down, left, right, a, b, l, r;
+    int up, down, left, right, a, b, x, l, r;
     int menu;                 /* Taste zum Oeffnen/Schliessen (Esc, F1, rechter Stick) */
     int confirm;              /* Eingabetaste */
     int mx, my, mdown;        /* Zeiger in Pixeln des unteren Bildschirms, -1 = ausserhalb */
@@ -20,9 +20,14 @@ typedef struct {
 /* Sprache des Spiels (cfg LanguageBlock: 1 EN, 2 FR, 3 DE, 4 IT, 5 ES); das
  * Menue ist deutsch oder englisch. */
 void opt_init(int language);
-/* Hinweis/Knopf auf dem Titelbild: Mitte cx, cy, sel = hervorgehoben; an = 0
- * blendet ihn aus. Ein Klick darauf oeffnet das Menue. */
-void opt_title_button(int on, float cx, float cy, int sel);
+/* Knopf in einem Bildschirm des Spiels, Mitte cx, cy. Ein Klick darauf oder
+ * die X-Taste oeffnet das Menue. */
+enum {
+    OPT_BTN_NONE = 0,
+    OPT_BTN_TEXT = 1,         /* dunkle Schrift auf hellem Grund (Titelbild) */
+    OPT_BTN_PILL = 2          /* Schaltflaeche wie in den Menues des Spiels */
+};
+void opt_button(int style, float cx, float cy);
 void opt_open(void);
 int opt_is_open(void);
 /* Je Host-Bild einmal. Liefert 1, wenn das Spiel in diesem Bild keine

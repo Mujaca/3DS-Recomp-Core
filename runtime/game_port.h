@@ -11,6 +11,12 @@ struct ArmCpu;
 /* Vom Spiel-Port bereitgestellt: einmal vor dem Start des Gastcodes. */
 void game_port_init(void);
 
+/* Vom Spiel-Port bereitgestellt: Knopf zum Optionsmenue in den Bildschirmen
+ * des Spiels. Je Host-Bild im Fenster-Thread gerufen, darf mem (Gast-RAM) nur
+ * lesen. Liefert OPT_BTN_* (options_menu.h) und die Knopfmitte in Pixeln des
+ * unteren Bildschirms. */
+int game_port_options_button(const uint8_t *mem, float *cx, float *cy);
+
 /* Vom Core: SVC im Namen des laufenden Gast-Threads ausfuehren (aus einem
  * nativen Hook, arm_hook_native). */
 void game_port_svc(struct ArmCpu *c, uint32_t imm);

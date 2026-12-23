@@ -448,6 +448,7 @@ static void options_input(HleHidInput *hi, const WinInput *wi, int det) {
     in.right = hi->right || hi->circle_x > dead;
     in.a = hi->a != 0;
     in.b = hi->b != 0;
+    in.x = hi->x != 0;
     in.l = hi->l != 0;
     in.r = hi->r != 0;
     in.menu = g_press_menu;
@@ -468,6 +469,13 @@ static void options_input(HleHidInput *hi, const WinInput *wi, int det) {
     }
     in.buttons = hi->a || hi->b || hi->x || hi->y || hi->l || hi->r || hi->start ||
                  hi->select || in.up || in.down || in.left || in.right;
+#ifdef GAME_PORT
+    {
+        float bx = 0.0f, by = 0.0f;
+        int style = game_port_options_button(g_mem, &bx, &by);
+        opt_button(style, bx, by);
+    }
+#endif
     if (opt_frame(&in)) memset(hi, 0, sizeof(*hi));
 }
 

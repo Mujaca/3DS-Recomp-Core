@@ -76,7 +76,13 @@ static unsigned g_serial;
 static char g_state_key[512];
 static OptInput g_prev;
 static int g_rep;                       /* Bilder, die eine Richtung schon gehalten wird */
-static int g_btn_on, g_btn_sel;
+static int g_btn;               /* OPT_BTN_* */
+/* Bilder seit Erscheinen des Bildschirms: der Knopf kommt erst mit dessen
+ * Einblendung und verschwindet, wenn A oder ein Klick ihn wohl verlaesst. */
+static int g_btn_age;
+#define BTN_FADE 16
+#define BTN_W 116.0f
+#define BTN_H 22.0f
 static float g_btn_x, g_btn_y;
 
 void opt_init(int language)
@@ -85,12 +91,19 @@ void opt_init(int language)
     g_de = language == 3;
 }
 
-void opt_title_button(int on, float cx, float cy, int sel)
+void opt_button(int style, float cx, float cy)
 {
-    g_btn_on = on;
+    if (style != g_btn) g_btn_age = 0;
+    else if (g_btn_age < 1000) g_btn_age++;
+    g_btn = style;
     g_btn_x = cx;
     g_btn_y = cy;
-    g_btn_sel = sel;
+}
+
+static float btn_alpha(void)
+{
+    int n = g_btn_age - (g_btn == OPT_BTN_TEXT ? 50 : 12);
+    return g_btn == OPT_BTN_NONE || n <= 0 ? 0.0f : n >= BTN_FADE ? 1.0f : (float)n / BTN_FADE;
 }
 
 int opt_is_open(void) { return g_open; }
@@ -261,8 +274,10 @@ int opt_frame(const OptInput *in)
     int i, dx, dy, held, click;
     g_prev = *in;
     if (!g_open) {
-        if (g_btn_on && in->mdown && !p.mdown &&
-            inside(in, g_btn_x - 60, g_btn_y - 11, 120, 22)) {
+        if (btn_alpha() > 0.0f && ((in->x && !p.x) ||
+                      (in->mdown && !p.mdown &&
+                       inside(in, (int)(g_btn_x - BTN_W / 2), (int)(g_btn_y - BTN_H / 2),
+                              (int)BTN_W, (int)BTN_H)))) {
             open_menu();
             return 1;
         }
@@ -270,6 +285,7 @@ int opt_frame(const OptInput *in)
             open_menu();
             return 1;
         }
+        if ((in->a && !p.a) || (in->mdown && !p.mdown)) g_btn_age = -30;
         if (g_block && !in->buttons && !in->mdown && !in->confirm) g_block = 0;
         return g_block;
     }
@@ -398,16 +414,22 @@ static void paint_row(int i, int idx)
 static void paint(void)
 {
     static const Txt title = { L"Optionen", L"Options" };
+    static const Txt pc_title = { L"PC-Optionen", L"PC Options" };
     static const Txt keys_help = { L"A oder Klick: neue Taste vergeben", L"A or click: assign a new key" };
     static const Txt close = { L"Schlie\u00dfen", L"Close" };
     int i, n;
     mp_clear();
     if (!g_open) {
-        if (g_btn_sel) {
-            mp_box(g_btn_x - 62, g_btn_y - 11, 124, 22, 3, MP_RGB(255, 253, 232), 1.0f);
-            mp_frame(g_btn_x - 62, g_btn_y - 11, 124, 22, 3, 2, MP_RGB(244, 208, 128), 1.0f);
-        }
-        mp_text(g_btn_x, g_btn_y, 13, MP_CENTER, MP_RGB(72, 32, 24), 1.0f, tr(&title));
+        /* Knopf im Spiel: X im Kreis, daneben die Beschriftung */
+        const Txt *t = g_btn == OPT_BTN_PILL ? &pc_title : &title;
+        float a = btn_alpha();
+        float x = g_btn_x - BTN_W / 2;
+        if (g_btn == OPT_BTN_PILL && a >= 1.0f) pill(x, g_btn_y - BTN_H / 2, BTN_W, BTN_H, 0, 1);
+        mp_box(x + 9, g_btn_y - 7, 14, 14, 7, MP_RGB(72, 48, 40), a);
+        mp_box(x + 10, g_btn_y - 6, 12, 12, 6, MP_RGB(255, 250, 236), a);
+        mp_text(x + 16, g_btn_y, 10, MP_CENTER, MP_RGB(72, 48, 40), a, L"X");
+        mp_text(x + 28, g_btn_y, 13, MP_LEFT, g_btn == OPT_BTN_PILL ? C_TEXT : MP_RGB(72, 32, 24),
+                a, tr(t));
         return;
     }
     mp_backdrop(MP_RGB(250, 190, 34), MP_RGB(196, 88, 30));
@@ -440,13 +462,13 @@ const uint8_t *opt_image(unsigned *serial)
 {
     char key[sizeof(g_state_key)];
     int n, i;
-    if (!g_open && !g_btn_on) {
+    if (!g_open && btn_alpha() <= 0.0f) {
         g_state_key[0] = 0;
         return NULL;
     }
     /* Neu zeichnen nur, wenn sich etwas Sichtbares aendert. */
-    n = snprintf(key, sizeof(key), "%d %d %d %d %d %d %d %.1f %.1f|", g_open, g_tab, g_sel, g_top,
-                 g_capture, g_btn_sel, g_de, g_btn_x, g_btn_y);
+    n = snprintf(key, sizeof(key), "%d %d %d %d %d %d %d %.1f %.1f %.2f|", g_open, g_tab, g_sel, g_top,
+                 g_capture, g_btn, g_de, g_btn_x, g_btn_y, g_open ? 0.0f : btn_alpha());
     if (g_open && g_tab == TAB_KEYS)
         for (i = 0; i < win_keymap_count(); i++)
             n += snprintf(key + n, sizeof(key) - (size_t)n, "%d,", win_keymap_vk(i));
