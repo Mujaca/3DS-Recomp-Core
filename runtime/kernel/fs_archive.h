@@ -1,4 +1,4 @@
-/* fs: Archive (SaveData, ExtSaveData, SharedExtSaveData, SystemSaveData).
+/* fs: Archive (SaveData, ExtSaveData, SharedExtSaveData, SystemSaveData, SDMC).
  *
  * Bildet die Azahar-Archive (core/hle/service/fs/archive.cpp,
  * file_sys/archive_savedata.cpp, archive_extsavedata.cpp,
@@ -32,6 +32,8 @@
 #define FS_RESULT_DIRECTORY_NOT_EMPTY     0xC92044F0u  /* 240, Canceled */
 #define FS_RESULT_UNEXPECTED_FILE_OR_DIR  0xE0C04702u  /* 770, NotSupported, Usage */
 #define FS_RESULT_UNSUPPORTED_OPEN_FLAGS  0xE0C046F8u  /* 760, NotSupported, Usage */
+#define FS_RESULT_ALREADY_EXISTS          0xC82044BEu  /* 190, NothingHappened (SDMC) */
+#define FS_RESULT_UNEXPECTED_SDMC         0xC92044FAu  /* 250, Canceled (SDMC) */
 #define FS_RESULT_WRITE_BEYOND_END        0xE0E046C1u  /* 705, InvalidArgument, Usage */
 
 typedef struct {

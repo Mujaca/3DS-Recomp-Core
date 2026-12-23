@@ -2663,8 +2663,10 @@ static void fs_command(Ipc *r, uint32_t *p) {
             ipc_put(r, 1);
             break;
         }
-        case 0x0814: {
-            ipc_begin(r, 0x0814, 5, 0);
+        case 0x0814:   /* GetSdmcArchiveResource */
+        case 0x0849: { /* GetArchiveResource(system_media_type): Sektor, Cluster,
+                          Kapazitaet und frei in Clustern */
+            ipc_begin(r, r->cmd, 5, 0);
             ipc_put(r, 0);
             ipc_put(r, 512);
             ipc_put(r, 0x8000);
@@ -5321,9 +5323,14 @@ result1:
 static void generic_command(Ipc *r, int service) {
     /* Azahar ServiceFrameworkBase::ReportUnimplementedFunction meldet das
        Kommando laut und liefert Header (normal=1, translate=0) mit Result 0. */
-    static int logged = 0;
-    if (logged < 200) {
-        logged++;
+    /* Grenze je Kommando: ein pro Frame gerufenes darf andere nicht verdecken. */
+    static struct { uint32_t key; int n; } seen[256];
+    uint32_t key = 0x80000000u | ((uint32_t)service << 16) | (r->cmd & 0xFFFFu);
+    int slot = 0;
+    while (slot < 255 && seen[slot].key != 0 && seen[slot].key != key) slot++;
+    seen[slot].key = key;
+    if (seen[slot].n < 8) {
+        seen[slot].n++;
         printf("[ipc] UNIMPLEMENTIERT %s cmd=0x%04X n=%d t=%d",
                SERVICE_NAMES[service], r->cmd, r->normal, r->translate);
         for (int i = 0; i < r->normal && i < 12; i++)

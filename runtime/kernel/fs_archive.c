@@ -11,6 +11,7 @@
  *   extsavedata/       <save_high:08X>/<save_low:08X>/{user,boss}/ (+ metadata)
  *   sharedextsavedata/ 00048000/<save_low:08X>/{user,boss}/   (+ metadata)
  *   systemsavedata/    <save_high:08X>/<save_low:08X>/         (+ metadata)
+ *   sdmc/              Wurzel der SD-Karte (Archive SDMC und SDMCWriteOnly)
  */
 #include "fs_archive.h"
 
@@ -38,6 +39,8 @@
 #define ARCHIVE_EXTDATA  0x00000006u
 #define ARCHIVE_SHARED   0x00000007u
 #define ARCHIVE_SYSTEM   0x00000008u
+#define ARCHIVE_SDMC     0x00000009u
+#define ARCHIVE_SDMC_WO  0x0000000Au
 #define SHARED_EXTDATA_HIGH 0x00048000u
 
 #define MAX_ARCHIVES 24
@@ -433,6 +436,12 @@ int64_t fs_archive_open(uint32_t archive_id, const uint8_t *raw, uint32_t raw_le
             }
             break;
         }
+        case ARCHIVE_SDMC:
+        case ARCHIVE_SDMC_WO:
+            /* Die Karte steckt immer (IsSdmcDetected liefert 1). */
+            snprintf(root, sizeof(root), "%s/sdmc", g_base);
+            mkdir_parents(root);
+            break;
         default:
             if (result) *result = FS_RESULT_NOT_FOUND;
             return -1;
@@ -474,6 +483,26 @@ uint32_t fs_archive_control(uint64_t handle, uint32_t action, uint32_t input_siz
 /* ------------------------------------------------------------------ */
 /* Datei-/Verzeichnisoperationen                                       */
 
+static int is_sdmc(uint64_t handle) {
+    FsArchive *a = archive_by_handle(handle);
+    return a != NULL && (a->id == ARCHIVE_SDMC || a->id == ARCHIVE_SDMC_WO);
+}
+
+/* Azahar archive_sdmc.cpp meldet dieselben Faelle mit anderen Codes als
+ * savedata_archive.cpp. */
+static uint32_t sdmc_result(uint64_t handle, uint32_t res) {
+    if (!is_sdmc(handle)) return res;
+    switch (res) {
+        case FS_RESULT_FILE_NOT_FOUND:
+        case FS_RESULT_PATH_NOT_FOUND: return FS_RESULT_NOT_FOUND;
+        case FS_RESULT_FILE_ALREADY_EXISTS:
+        case FS_RESULT_DIR_ALREADY_EXISTS: return FS_RESULT_ALREADY_EXISTS;
+        case FS_RESULT_UNEXPECTED_FILE_OR_DIR:
+        case FS_RESULT_DIRECTORY_NOT_EMPTY: return FS_RESULT_UNEXPECTED_SDMC;
+        default: return res;
+    }
+}
+
 static uint32_t resolve(uint64_t handle, const char *guest, char *host, size_t host_n, char *rel,
                         size_t rel_n) {
     FsArchive *a = archive_by_handle(handle);
@@ -486,7 +515,7 @@ static uint32_t resolve(uint64_t handle, const char *guest, char *host, size_t h
     return FS_RESULT_SUCCESS;
 }
 
-uint32_t fs_archive_open_file(uint64_t handle, const char *guest_path, uint32_t mode,
+static uint32_t do_open_file(uint64_t handle, const char *guest_path, uint32_t mode,
                               uint32_t attributes, char *host_out, size_t host_size,
                               int *fixed_size) {
     char host[FS_ARCHIVE_PATH_MAX];
@@ -524,7 +553,7 @@ uint32_t fs_archive_open_file(uint64_t handle, const char *guest_path, uint32_t 
     return FS_RESULT_SUCCESS;
 }
 
-uint32_t fs_archive_create_file(uint64_t handle, const char *guest_path, uint64_t size,
+static uint32_t do_create_file(uint64_t handle, const char *guest_path, uint64_t size,
                                 uint32_t attributes) {
     char host[FS_ARCHIVE_PATH_MAX];
     char rel[FS_ARCHIVE_PATH_MAX];
@@ -560,7 +589,7 @@ uint32_t fs_archive_create_file(uint64_t handle, const char *guest_path, uint64_
     return FS_RESULT_SUCCESS;
 }
 
-uint32_t fs_archive_delete_file(uint64_t handle, const char *guest_path) {
+static uint32_t do_delete_file(uint64_t handle, const char *guest_path) {
     char host[FS_ARCHIVE_PATH_MAX];
     char rel[FS_ARCHIVE_PATH_MAX];
     uint32_t res = resolve(handle, guest_path, host, sizeof(host), rel, sizeof(rel));
@@ -570,7 +599,7 @@ uint32_t fs_archive_delete_file(uint64_t handle, const char *guest_path) {
     return (FS_UNLINK(host) == 0) ? FS_RESULT_SUCCESS : FS_RESULT_FILE_NOT_FOUND;
 }
 
-uint32_t fs_archive_rename_file(uint64_t src_handle, const char *src_path, uint64_t dst_handle,
+static uint32_t do_rename_file(uint64_t src_handle, const char *src_path, uint64_t dst_handle,
                                 const char *dst_path) {
     char src[FS_ARCHIVE_PATH_MAX], dst[FS_ARCHIVE_PATH_MAX];
     char src_rel[FS_ARCHIVE_PATH_MAX], dst_rel[FS_ARCHIVE_PATH_MAX];
@@ -590,7 +619,7 @@ uint32_t fs_archive_rename_file(uint64_t src_handle, const char *src_path, uint6
 }
 
 /* Azahar SaveDataArchive::RenameDirectory (eigene Funktion, nicht RenameFile). */
-uint32_t fs_archive_rename_directory(uint64_t src_handle, const char *src_path,
+static uint32_t do_rename_directory(uint64_t src_handle, const char *src_path,
                                      uint64_t dst_handle, const char *dst_path) {
     char src[FS_ARCHIVE_PATH_MAX], dst[FS_ARCHIVE_PATH_MAX];
     char src_rel[FS_ARCHIVE_PATH_MAX], dst_rel[FS_ARCHIVE_PATH_MAX];
@@ -616,13 +645,17 @@ uint32_t fs_archive_get_free_bytes(uint64_t handle, uint64_t *bytes) {
         if (bytes) *bytes = 0;
         return FS_RESULT_INVALID_ARCHIVE_HANDLE;
     }
+    if (bytes && is_sdmc(handle)) {
+        *bytes = 1024ull * 1024ull * 1024ull;   /* Azahar SDMCArchive: 1 GiB */
+        return FS_RESULT_SUCCESS;
+    }
     /* SelfNCCHArchive::GetFreeBytes: 0. */
     if (bytes) *bytes = (fs_archive_id(handle) == ARCHIVE_SELFNCCH) ? 0ull
                                                                      : 32ull * 1024ull * 1024ull;
     return FS_RESULT_SUCCESS;
 }
 
-uint32_t fs_archive_create_directory(uint64_t handle, const char *guest_path, uint32_t attributes) {
+static uint32_t do_create_directory(uint64_t handle, const char *guest_path, uint32_t attributes) {
     char host[FS_ARCHIVE_PATH_MAX];
     char rel[FS_ARCHIVE_PATH_MAX];
     char parent[FS_ARCHIVE_PATH_MAX];
@@ -640,7 +673,7 @@ uint32_t fs_archive_create_directory(uint64_t handle, const char *guest_path, ui
     return (FS_MKDIR(host) == 0) ? FS_RESULT_SUCCESS : FS_RESULT_PATH_NOT_FOUND;
 }
 
-uint32_t fs_archive_delete_directory(uint64_t handle, const char *guest_path, int recursive) {
+static uint32_t do_delete_directory(uint64_t handle, const char *guest_path, int recursive) {
     char host[FS_ARCHIVE_PATH_MAX];
     char rel[FS_ARCHIVE_PATH_MAX];
     uint32_t res = resolve(handle, guest_path, host, sizeof(host), rel, sizeof(rel));
@@ -656,7 +689,7 @@ uint32_t fs_archive_delete_directory(uint64_t handle, const char *guest_path, in
     return (FS_RMDIR(host) == 0) ? FS_RESULT_SUCCESS : FS_RESULT_DIRECTORY_NOT_EMPTY;
 }
 
-uint32_t fs_archive_open_directory(uint64_t handle, const char *guest_path, char *host_out,
+static uint32_t do_open_directory(uint64_t handle, const char *guest_path, char *host_out,
                                    size_t host_size) {
     char host[FS_ARCHIVE_PATH_MAX];
     char rel[FS_ARCHIVE_PATH_MAX];
@@ -666,6 +699,48 @@ uint32_t fs_archive_open_directory(uint64_t handle, const char *guest_path, char
     if (!path_is_dir(host)) return FS_RESULT_UNEXPECTED_FILE_OR_DIR;
     snprintf(host_out, host_size, "%s", host);
     return FS_RESULT_SUCCESS;
+}
+
+uint32_t fs_archive_open_file(uint64_t handle, const char *guest_path, uint32_t mode,
+                              uint32_t attributes, char *host_out, size_t host_size,
+                              int *fixed_size) {
+    /* SDMCWriteOnly: Lesen ist nicht erlaubt. */
+    if (fs_archive_id(handle) == ARCHIVE_SDMC_WO && (mode & 1u) != 0)
+        return FS_RESULT_UNSUPPORTED_OPEN_FLAGS;
+    return sdmc_result(handle, do_open_file(handle, guest_path, mode, attributes, host_out, host_size, fixed_size));
+}
+
+uint32_t fs_archive_create_file(uint64_t handle, const char *guest_path, uint64_t size,
+                                uint32_t attributes) {
+    return sdmc_result(handle, do_create_file(handle, guest_path, size, attributes));
+}
+
+uint32_t fs_archive_delete_file(uint64_t handle, const char *guest_path) {
+    return sdmc_result(handle, do_delete_file(handle, guest_path));
+}
+
+uint32_t fs_archive_rename_file(uint64_t src_handle, const char *src_path, uint64_t dst_handle,
+                                const char *dst_path) {
+    return sdmc_result(src_handle, do_rename_file(src_handle, src_path, dst_handle, dst_path));
+}
+
+uint32_t fs_archive_rename_directory(uint64_t src_handle, const char *src_path,
+                                     uint64_t dst_handle, const char *dst_path) {
+    return sdmc_result(src_handle, do_rename_directory(src_handle, src_path, dst_handle, dst_path));
+}
+
+uint32_t fs_archive_create_directory(uint64_t handle, const char *guest_path, uint32_t attributes) {
+    return sdmc_result(handle, do_create_directory(handle, guest_path, attributes));
+}
+
+uint32_t fs_archive_delete_directory(uint64_t handle, const char *guest_path, int recursive) {
+    return sdmc_result(handle, do_delete_directory(handle, guest_path, recursive));
+}
+
+uint32_t fs_archive_open_directory(uint64_t handle, const char *guest_path, char *host_out,
+                                   size_t host_size) {
+    if (fs_archive_id(handle) == ARCHIVE_SDMC_WO) return FS_RESULT_UNSUPPORTED_OPEN_FLAGS;
+    return sdmc_result(handle, do_open_directory(handle, guest_path, host_out, host_size));
 }
 
 /* ------------------------------------------------------------------ */

@@ -77,6 +77,37 @@ int main(int argc, char **argv) {
     CHECK(fs_archive_decode_path((const uint8_t *)s, 4, 3, 14, 0, (uint8_t *)host,
                                  sizeof(host)) == -1);
 
+    /* --- SDMC: immer vorhanden, eigene Fehlercodes (archive_sdmc.cpp) --- */
+    {
+        uint64_t freeb = 0;
+        uint64_t sd, wo;
+        h = fs_archive_open(9, (const uint8_t *)"", 1, 0, &res);
+        CHECK(h > 0);
+        CHECK_RES(res, FS_RESULT_SUCCESS);
+        sd = (uint64_t)h;
+        CHECK_RES(fs_archive_open_file(sd, "/a.bin", 1, 0, host, sizeof(host), &fixed),
+                  FS_RESULT_NOT_FOUND);
+        CHECK_RES(fs_archive_create_directory(sd, "/d", 0), FS_RESULT_SUCCESS);
+        CHECK_RES(fs_archive_create_directory(sd, "/d", 0), FS_RESULT_ALREADY_EXISTS);
+        CHECK_RES(fs_archive_create_file(sd, "/d/a.bin", 0, 0), FS_RESULT_SUCCESS);
+        CHECK_RES(fs_archive_create_file(sd, "/d/a.bin", 0, 0), FS_RESULT_ALREADY_EXISTS);
+        CHECK_RES(fs_archive_delete_directory(sd, "/d", 0), FS_RESULT_UNEXPECTED_SDMC);
+        CHECK_RES(fs_archive_get_free_bytes(sd, &freeb), FS_RESULT_SUCCESS);
+        CHECK(freeb == 0x40000000ull);
+        h = fs_archive_open(10, (const uint8_t *)"", 1, 0, &res);
+        CHECK(h > 0);
+        wo = (uint64_t)h;
+        CHECK_RES(fs_archive_open_file(wo, "/d/a.bin", 1, 0, host, sizeof(host), &fixed),
+                  FS_RESULT_UNSUPPORTED_OPEN_FLAGS);
+        CHECK_RES(fs_archive_open_file(wo, "/d/a.bin", 2, 0, host, sizeof(host), &fixed),
+                  FS_RESULT_SUCCESS);
+        CHECK_RES(fs_archive_open_directory(wo, "/", host, sizeof(host)),
+                  FS_RESULT_UNSUPPORTED_OPEN_FLAGS);
+        CHECK_RES(fs_archive_delete_directory(sd, "/d", 1), FS_RESULT_SUCCESS);
+        fs_archive_close(wo);
+        fs_archive_close(sd);
+    }
+
     /* --- SaveData: erster Start ist nicht formatiert ------------------- */
     h = fs_archive_open(4, NULL, 0, fs_archive_program_id(), &res);
     CHECK(h == -1);
