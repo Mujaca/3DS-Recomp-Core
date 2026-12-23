@@ -2070,6 +2070,7 @@ static void test_async_gpu(void)
                   "Textur nach zweimaligem Stutzen (alte Bytes): bitgleich");
         }
     }
+    hw_release_target();     /* der Renderer darf das Ziel nicht mehr anfassen */
     UnmapViewOfFile(a);
     UnmapViewOfFile(b);
     CloseHandle(sec);
@@ -2189,6 +2190,7 @@ static void test_async_xfer(void)
         check(prot[0] && prot[1] && any_nonzero(ref, 1024) &&
                   memcmp(ref, got, sizeof(ref)) == 0, msg);
     }
+    hw_release_target();     /* der Renderer darf das Ziel nicht mehr anfassen */
     UnmapViewOfFile(a);
     UnmapViewOfFile(b);
     CloseHandle(sec);
