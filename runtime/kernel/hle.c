@@ -5982,7 +5982,10 @@ void hle_init(ArmCpu *c, const char *romfs_dir) {
         mod_hooks_install();
         mlua_init(g_mods_dir, &g_mods_mem);
     }
-    g_log = getenv("HLE_LOG") != NULL;
+    {
+        const char *lv = getenv("HLE_LOG");
+        g_log = lv != NULL && strcmp(lv, "0") != 0;
+    }
     g_ystat = getenv("HLE_YSTAT") != NULL;
     g_wstat = getenv("HLE_WSTAT") != NULL;
     g_gtime = getenv("HLE_GTIME") != NULL;

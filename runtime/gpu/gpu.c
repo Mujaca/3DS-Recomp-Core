@@ -4606,6 +4606,310 @@ static void p_shader_run_dec(const PicaShader *st, const VsProg *p, uint32_t ent
     }
 }
 
+/* ---- Vier Vertices auf einmal ----
+ * Wie p_vs_execute_dec, aber je __m128 dieselbe Komponente von vier Vertices:
+ * Swizzle und Schreibmaske kosten nichts, Skalarprodukte rechnen senkrecht.
+ * Je Vertex laufen dieselben float-Operationen in derselben Reihenfolge ->
+ * bitgleich (tests/vs_test.py). Verzweigen die vier verschieden, liefert
+ * p_vs_execute_x4 0 und der Aufrufer rechnet sie einzeln. */
+typedef struct {
+    __m128 in[16][4], tmp[16][4], out[16][4], discard[4];
+    int cc[2][4];
+    int32_t addr[3][4];
+} VsUnit4;
+
+static inline void vs4_src(const VsUnit4 *u, const PicaShader *st, const VsDec *d,
+                           int k, __m128 o[4])
+{
+    const __m128 neg = _mm_castsi128_ps(_mm_set1_epi32((int)d->negbits[k]));
+    const uint8_t *sel = d->sel[k];
+    int i;
+    switch (d->skind[k]) {
+    case 0:
+    case 1: {
+        const __m128 *b = d->skind[k] == 0 ? u->in[d->sidx[k]] : u->tmp[d->sidx[k]];
+        for (i = 0; i < 4; i++) o[i] = _mm_xor_ps(b[sel[i]], neg);
+        break;
+    }
+    case 2: {
+        const float *f = st->f[d->sidx[k]];
+        for (i = 0; i < 4; i++) o[i] = _mm_xor_ps(_mm_set1_ps(f[sel[i]]), neg);
+        break;
+    }
+    case 4: {                              /* relativ, wie p_vs_src */
+        const float *f[4];
+        for (i = 0; i < 4; i++) {
+            int32_t off = u->addr[d->ari[k] - 1][i];
+            uint32_t idx;
+            if (off < -128 || off > 127) off = 0;
+            idx = (uint32_t)((int32_t)(d->r[k] - 0x20u) + off) & 0x7Fu;
+            f[i] = idx >= 96u ? g_vs_ones : st->f[idx];
+        }
+        for (i = 0; i < 4; i++)
+            o[i] = _mm_xor_ps(_mm_setr_ps(f[0][sel[i]], f[1][sel[i]],
+                                          f[2][sel[i]], f[3][sel[i]]), neg);
+        break;
+    }
+    default:
+        for (i = 0; i < 4; i++) o[i] = neg;
+        break;
+    }
+}
+
+static inline __m128 vs4_each(__m128 v, float (*fn)(float))
+{
+    float t[4];
+    _mm_storeu_ps(t, v);
+    return _mm_setr_ps(fn(t[0]), fn(t[1]), fn(t[2]), fn(t[3]));
+}
+
+/* 0/1 = Bedingung fuer alle vier gleich, -1 = verschieden */
+static inline int vs4_condition(const VsUnit4 *u, uint32_t instr)
+{
+    int rx = (int)((instr >> 25) & 1u), ry = (int)((instr >> 24) & 1u);
+    int op = (int)((instr >> 22) & 3u), l, n = 0;
+    for (l = 0; l < 4; l++) {
+        int bx = (rx == u->cc[0][l]), by = (ry == u->cc[1][l]);
+        n += op == 0 ? (bx || by) : op == 1 ? (bx && by) : op == 2 ? bx : by;
+    }
+    return n == 0 ? 0 : n == 4 ? 1 : -1;
+}
+
+static int p_vs_execute_x4(const PicaShader *st, const VsProg *p, VsUnit4 *u, uint32_t entry)
+{
+    const __m128 one = _mm_set1_ps(1.0f);
+    VsIf ifs[8];
+    VsCall calls[4];
+    VsLoop loops[4];
+    int ifn = 0, ifh = 0, cn = 0, ch = 0, ln = 0, lh = 0;
+    uint32_t pc = entry;
+    unsigned steps = 0;
+    int stop = 0;
+
+    while (!stop && steps++ < VS_MAX_STEPS) {
+        uint32_t oldpc = pc;
+        const VsDec *d;
+        uint32_t instr, op;
+        int is_break = 0, i;
+
+        if (pc >= p->words) break;
+        d = &p->d[pc];
+        instr = d->instr;
+        op = d->op;
+
+        if (op <= 0x1Fu || (op & ~1u) == 0x2Eu || op >= 0x30u) {
+            __m128 a[4], b[4], res[4];
+            __m128 *dst = d->dkind == 0 ? u->out[d->didx] :
+                          d->dkind == 1 ? u->tmp[d->didx] : u->discard;
+            unsigned mask = d->mask;
+            vs4_src(u, st, d, 0, a);
+            vs4_src(u, st, d, 1, b);
+            if (op >= 0x30u) {                           /* MAD */
+                __m128 e[4];
+                vs4_src(u, st, d, 2, e);
+                for (i = 0; i < 4; i++) res[i] = _mm_add_ps(vs_mul4(a[i], b[i]), e[i]);
+            } else switch (op) {
+            case 0x2Eu:
+            case 0x2Fu:                                  /* CMP */
+                for (i = 0; i < 2; i++) {
+                    int cop = (int)((instr >> (i == 0 ? 24 : 21)) & 7u), m, l;
+                    switch (cop) {
+                    case 0: m = _mm_movemask_ps(_mm_cmpeq_ps(a[i], b[i])); break;
+                    case 1: m = _mm_movemask_ps(_mm_cmpneq_ps(a[i], b[i])); break;
+                    case 2: m = _mm_movemask_ps(_mm_cmplt_ps(a[i], b[i])); break;
+                    case 3: m = _mm_movemask_ps(_mm_cmple_ps(a[i], b[i])); break;
+                    case 4: m = _mm_movemask_ps(_mm_cmplt_ps(b[i], a[i])); break;
+                    case 5: m = _mm_movemask_ps(_mm_cmple_ps(b[i], a[i])); break;
+                    default: m = 0; break;
+                    }
+                    for (l = 0; l < 4; l++) u->cc[i][l] = (m >> l) & 1;
+                }
+                mask = 0;
+                break;
+            case 0x00u: for (i = 0; i < 4; i++) res[i] = _mm_add_ps(a[i], b[i]); break;
+            case 0x08u: for (i = 0; i < 4; i++) res[i] = vs_mul4(a[i], b[i]); break;
+            case 0x0Bu:
+                for (i = 0; i < 4; i++)
+                    if (mask & (1u << i)) res[i] = vs4_each(a[i], floorf);
+                break;
+            case 0x0Cu: for (i = 0; i < 4; i++) res[i] = _mm_max_ps(a[i], b[i]); break;
+            case 0x0Du: for (i = 0; i < 4; i++) res[i] = _mm_min_ps(a[i], b[i]); break;
+            case 0x01u:
+            case 0x02u:
+            case 0x03u:
+            case 0x18u: {                                /* DP3 / DP4 / DPH / DPHI */
+                __m128 t = _mm_add_ps(_mm_setzero_ps(), vs_mul4(a[0], b[0]));
+                t = _mm_add_ps(t, vs_mul4(a[1], b[1]));
+                t = _mm_add_ps(t, vs_mul4(a[2], b[2]));
+                if (op != 0x01u)
+                    t = _mm_add_ps(t, vs_mul4(op == 0x02u ? a[3] : one, b[3]));
+                res[0] = res[1] = res[2] = res[3] = t;
+                break;
+            }
+            case 0x05u:
+                if (mask) res[0] = res[1] = res[2] = res[3] = vs4_each(a[0], exp2f);
+                break;
+            case 0x06u:
+                if (mask) res[0] = res[1] = res[2] = res[3] = vs4_each(a[0], log2f);
+                break;
+            case 0x0Eu:
+                res[0] = res[1] = res[2] = res[3] = _mm_div_ps(one, a[0]);
+                break;
+            case 0x0Fu:
+                res[0] = res[1] = res[2] = res[3] = _mm_div_ps(one, _mm_sqrt_ps(a[0]));
+                break;
+            case 0x12u:                                  /* MOVA */
+                for (i = 0; i < 2; i++)
+                    if (mask & (1u << i))
+                        _mm_storeu_si128((__m128i *)u->addr[i], _mm_cvttps_epi32(a[i]));
+                mask = 0;
+                break;
+            case 0x13u: for (i = 0; i < 4; i++) res[i] = a[i]; break;
+            case 0x09u:
+            case 0x1Au:
+                for (i = 0; i < 4; i++) res[i] = _mm_and_ps(_mm_cmpge_ps(a[i], b[i]), one);
+                break;
+            case 0x0Au:
+            case 0x1Bu:
+                for (i = 0; i < 4; i++) res[i] = _mm_and_ps(_mm_cmplt_ps(a[i], b[i]), one);
+                break;
+            default:
+                mask = 0;
+                break;
+            }
+            for (i = 0; i < 4; i++)
+                if (mask & (1u << i)) dst[i] = res[i];
+        } else {
+            uint32_t num = instr & 0xFFu;
+            uint32_t dest = (instr >> 10) & 0xFFFu;
+            uint32_t bid = (instr >> 22) & 0xFu;
+            int cond = 0;
+
+            if (op == 0x2Cu || op == 0x25u || op == 0x28u || op == 0x23u) {
+                cond = vs4_condition(u, instr);
+                if (cond < 0) return 0;
+            }
+            switch (op) {
+            case 0x22u: stop = 1; break;                 /* END */
+            case 0x2Cu: if (cond) pc = dest - 1; break;  /* JMPC */
+            case 0x2Du:                                  /* JMPU */
+                if ((st->b[bid] != 0) == ((num & 1u) == 0u)) pc = dest - 1;
+                break;
+            case 0x24u:
+            case 0x25u:
+            case 0x26u:                                  /* CALL, CALLC, CALLU */
+                if (op == 0x24u || (op == 0x26u ? st->b[bid] != 0 : cond)) {
+                    VsCall v;
+                    v.end = dest + num;
+                    v.ret = pc + 1;
+                    if (cn < 4) { calls[(ch + cn) & 3] = v; cn++; }
+                    else { calls[ch] = v; ch = (ch + 1) & 3; }
+                    pc = dest - 1;
+                }
+                break;
+            case 0x27u:
+            case 0x28u:                                  /* IFU, IFC */
+                if (op == 0x27u ? st->b[bid] != 0 : cond) {
+                    VsIf v;
+                    v.els = dest;
+                    v.end = dest + num;
+                    if (ifn < 8) { ifs[(ifh + ifn) & 7] = v; ifn++; }
+                    else { ifs[ifh] = v; ifh = (ifh + 1) & 7; }
+                } else {
+                    pc = dest - 1;
+                }
+                break;
+            case 0x29u: {                                /* LOOP */
+                uint32_t iid = (instr >> 22) & 3u;
+                VsLoop v;
+                for (i = 0; i < 4; i++) u->addr[2][i] = (int32_t)st->i[iid][1];
+                v.entry = pc + 1;
+                v.end = dest + 1;
+                v.down = st->i[iid][0];
+                v.inc = st->i[iid][2];
+                v.prev = (unsigned)st->i[iid][1];
+                if (ln < 4) { loops[(lh + ln) & 3] = v; ln++; }
+                else { loops[lh] = v; lh = (lh + 1) & 3; }
+                break;
+            }
+            case 0x23u: is_break = cond; break;          /* BREAKC */
+            case 0x20u: is_break = 1; break;             /* BREAK */
+            default: break;
+            }
+        }
+
+        pc++;
+        if (cn == 0 && ifn == 0 && ln == 0) continue;
+        {
+            uint32_t next = oldpc + 1;
+            unsigned k;
+            for (k = 0; k < 4; k++) {
+                VsCall *cb;
+                if (cn == 0) break;
+                cb = &calls[(ch + cn - 1) & 3];
+                if (cb->end != next) break;
+                if (k < 3) {
+                    pc = cb->ret;
+                    next = pc;
+                }
+                cn--;
+            }
+            if (ifn > 0) {
+                VsIf *ib = &ifs[(ifh + ifn - 1) & 7];
+                if (ib->els == oldpc + 1) {
+                    pc = ib->end;
+                    ifn--;
+                }
+            }
+            if (ln > 0) {
+                VsLoop *lb = &loops[(lh + ln - 1) & 3];
+                if (lb->end == oldpc + 1 || is_break) {
+                    for (i = 0; i < 4; i++) u->addr[2][i] += (int32_t)lb->inc;
+                    if (!is_break && lb->down > 0) {
+                        lb->down--;
+                        pc = lb->entry;
+                    } else {
+                        pc = lb->end;
+                        if (ln > 1)
+                            for (i = 0; i < 4; i++) u->addr[2][i] = (int32_t)lb->prev;
+                        ln--;
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+/* Vier Vertices wie p_shader_run_dec; 0 = verschieden verzweigt (outs dann
+ * unveraendert). */
+static int p_shader_run_x4(const PicaShader *st, const VsProg *p, uint32_t entry,
+                           const float attrs[4][16][4], uint32_t maxa,
+                           uint64_t map, uint32_t outmask, float (*outs)[16][4])
+{
+    VsUnit4 u;
+    uint32_t a, oi = 0;
+    int l;
+
+    memset(&u, 0, sizeof(u));
+    for (a = 0; a <= maxa && a < 16u; a++) {
+        __m128 *in = u.in[(map >> (a * 4u)) & 0xFu];
+        for (l = 0; l < 4; l++) in[l] = _mm_loadu_ps(attrs[l][a]);
+        _MM_TRANSPOSE4_PS(in[0], in[1], in[2], in[3]);
+    }
+    if (!p_vs_execute_x4(st, p, &u, entry)) return 0;
+    for (a = 0; a < 16u; a++) {
+        __m128 v[4];
+        if (!((outmask >> a) & 1u)) continue;
+        for (l = 0; l < 4; l++) v[l] = u.out[a][l];
+        _MM_TRANSPOSE4_PS(v[0], v[1], v[2], v[3]);
+        for (l = 0; l < 4; l++) _mm_storeu_ps(outs[l][oi], v[l]);
+        oi++;
+    }
+    for (l = 0; l < 4; l++) memset(outs[l][oi], 0, (16u - oi) * 4u * sizeof(float));
+    return 1;
+}
+
 static void p_out_vertex(const float outs[16][4], PicaVertex *v)
 {
     uint32_t a, i;
@@ -4942,12 +5246,26 @@ static int g_vs_par_enabled = 1;    /* Selbsttest: seriell gegen parallel */
 
 static void p_vs_batch(const struct PicaVsJob *j, unsigned a, unsigned b)
 {
-    unsigned k;
+    unsigned k = a, split = 0;
     /* Worker rechnen im Rundungsmodus des aufrufenden Threads (sonst
        wichen sie vom seriellen Pfad ab, falls der nicht FE_TONEAREST hat). */
     int saved = fegetround();
     if (saved != j->round) fesetround(j->round);
-    for (k = a; k < b; k++) {
+    /* Verzweigen die Vertices oft verschieden, lohnt der Vierer nicht. */
+    while (b - k >= 4u && split < 4u) {
+        float attrs[4][16][4];
+        int l;
+        for (l = 0; l < 4; l++) p_load_attrs_cfg(j->c, &j->ac, j->verts[k + (unsigned)l], attrs[l]);
+        if (!p_shader_run_x4(&g_vs, j->prog, j->entry, (const float (*)[16][4])attrs,
+                             j->maxa, j->map, j->outmask, &j->outs[k])) {
+            split++;
+            for (l = 0; l < 4; l++)
+                p_shader_run_dec(&g_vs, j->prog, j->entry, (const float (*)[4])attrs[l],
+                                 j->maxa, j->map, j->outmask, j->outs[k + (unsigned)l]);
+        }
+        k += 4u;
+    }
+    for (; k < b; k++) {
         float attrs[16][4];
         p_load_attrs_cfg(j->c, &j->ac, j->verts[k], attrs);
         p_shader_run_dec(&g_vs, j->prog, j->entry, (const float (*)[4])attrs,
