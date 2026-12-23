@@ -627,7 +627,7 @@ int main(int argc, char **argv) {
             const char *f = argv[++i];
             texfilter = hw_texture_filter_parse(f);
             if (texfilter < 0)
-                printf("[port] --texture-filter '%s' unbekannt (none, linear, xbrz), nehme none\n", f);
+                printf("[port] --texture-filter '%s' unbekannt (none, linear, xbrz, sharp), nehme none\n", f);
             if (texfilter < 0) texfilter = HW_TEXFILTER_NONE;
         }
         else if (strcmp(argv[i], "--shot-scaled") == 0) g_shot_scaled = 1;

@@ -747,8 +747,12 @@ static const char *k_hlsl =
     "    os.Append(o);\n"
     "  }\n"
     "}\n"
-    /* Texel (s, t) im PICA-Texturraum, vormultipliziert (rgb * a): so
-       mischen transparente Texel mit beliebigem RGB keinen Farbsaum ein.
+    /* Texel (s, t) im PICA-Texturraum. Ist das Alpha der Textur Deckkraft
+       (k_tex2[u].z, tex_alpha_is_opacity), wird vormultipliziert gemischt
+       (ft_w): so mischen transparente Texel mit beliebigem RGB keinen
+       Farbsaum ein; der winzige Zuschlag erhaelt die Farbe, wo alles
+       transparent ist. Sonst sind Farbe und Alpha unabhaengig: Fantasy Life
+       legt in das Alpha der Figuren, wo die Kleidung eingefaerbt wird.
        Gepackt als RGBA8 in einem uint: der xBRZ-Kern haelt 25 Texel, als
        float4 waeren das 100 Register fuer den ganzen Shader (gemessen:
        weniger Wellen je Recheneinheit, auch wo der Filter nicht greift). */
@@ -758,11 +762,13 @@ static const char *k_hlsl =
     "  s = clamp(wrap_coord(k_tex0[unit].z, s, w), 0, w - 1);\n"
     "  t = clamp(wrap_coord(k_tex0[unit].w, t, h), 0, h - 1);\n"
     "  uint4 c = fetch_tex(unit, s, h - 1 - t);\n"
-    "  c.rgb = (c.rgb * c.a + 127u) / 255u;\n"
     "  return c.r | (c.g << 8) | (c.b << 16) | (c.a << 24);\n"
     "}\n"
+    "static float ft_m = 1.0;\n"
+    "float ft_w(float a) { return (ft_m != 0.0) ? a + 1.0 / 65536.0 : 1.0; }\n"
     "float4 ft_un(uint v) {\n"
-    "  return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;\n"
+    "  float4 c = float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;\n"
+    "  return float4(c.rgb * ft_w(c.a), c.a);\n"
     "}\n"
     "float4 ft_linear(uint unit, float2 p, int w, int h, int4 rc, uint fl) {\n"
     "  float2 f = p - 0.5;\n"
@@ -905,9 +911,81 @@ static const char *k_hlsl =
     "  }\n"
     "  return res;\n"
     "}\n"
+    /* "sharp": fuer weichgezeichnet gespeicherte Bilder (Schriftglyphen,
+       Menuegrafik), an denen xBRZ keine Kante findet. Bikubisch vergroessern
+       (Mitchell, 4x4 Texel) und den Uebergang danach zwischen oertlichem
+       Minimum und Maximum (3x3 je Texel, linear gemischt) wieder steil
+       stellen, umso staerker, je groesser ein Texel erscheint. Der Kanal mit
+       dem groessten Hub fuehrt, die anderen folgen gleich- oder gegensinnig:
+       einzeln geschaerft entstuenden Farbflecken. Kanaele
+       mit weniger als 24/255 Hub bleiben zunehmend unversteilt: sanfte
+       Verlaeufe bekommen keine Stufen. */
+    "float4 ft_cub(float a) {\n"
+    "  float4 x = float4(1.0 + a, a, 1.0 - a, 2.0 - a);\n"
+    "  float4 n = ((7.0 * x - 12.0) * x * x + 16.0 / 3.0) / 6.0;\n"
+    "  float4 f = (((-7.0 / 3.0) * x + 12.0) * x * x - 20.0 * x + 32.0 / 3.0) / 6.0;\n"
+    "  return float4(f.x, n.y, n.z, f.w);\n"
+    "}\n"
+    "float4 ft_bsp(float a) {\n"
+    "  float b = 1.0 - a;\n"
+    "  return float4(b * b * b, (3.0 * a - 6.0) * a * a + 4.0, (3.0 * b - 6.0) * b * b + 4.0, a * a * a) / 6.0;\n"
+    "}\n"
+    "float4 ft_sharp(uint unit, float2 p, float rho, int w, int h, int4 rc, uint fl) {\n"
+    "  float2 f = p - 0.5, f0 = floor(f), a = f - f0;\n"
+    "  int2 i0 = (int2)f0;\n"
+    "  uint K[16];\n"
+    "  bool flat = true;\n"
+    "  [unroll] for (int k = 0; k < 16; k++) {\n"
+    "    K[k] = ft_texp(unit, i0.x + k % 4 - 1, i0.y + k / 4 - 1, w, h, rc, fl);\n"
+    "    flat = flat && K[k] == K[0];\n"
+    "  }\n"
+    "  [branch] if (flat) return ft_un(K[0]);\n"
+    "  float4 wx = ft_cub(a.x), wy = ft_cub(a.y);\n"
+    "  float4 v = 0.0, lo = 0.0, hi = 0.0;\n"
+    /* zweite, nie negative Gewichtung (B-Spline) nur fuer die Farbe an
+       Alphakanten: durch das Alpha der ersten waere dort nicht teilbar */
+    "  float4 bx = ft_bsp(a.x), by = ft_bsp(a.y), vb = 0.0;\n"
+    "  float3 cn = 1.0, cx = 0.0;\n"
+    "  [unroll] for (int m = 0; m < 16; m++) {\n"
+    "    float4 q = ft_un(K[m]);\n"
+    "    float3 sc = q.rgb / ft_w(q.a);\n"
+    "    cn = min(cn, sc); cx = max(cx, sc);\n"
+    "    v += q * (wx[m % 4] * wy[m / 4]);\n"
+    "    vb += q * (bx[m % 4] * by[m / 4]);\n"
+    "  }\n"
+    "  [unroll] for (int c = 0; c < 4; c++) {\n"
+    "    float4 mn = 1.0, mx = 0.0;\n"
+    "    [unroll] for (int j = 0; j < 9; j++) {\n"
+    "      float4 t = ft_un(K[(c / 2 + j / 3) * 4 + c % 2 + j % 3]);\n"
+    "      mn = min(mn, t); mx = max(mx, t);\n"
+    "    }\n"
+    "    float wc = ((c % 2) ? a.x : 1.0 - a.x) * ((c / 2) ? a.y : 1.0 - a.y);\n"
+    "    lo += mn * wc; hi += mx * wc;\n"
+    "  }\n"
+    /* Farbe relativ zur oertlichen Deckkraft, sonst bliebe bei kleinem
+       Alpha jede Farbkante unter der Schwelle */
+    "  float4 nn = float4((float3)ft_w(hi.a), 1.0);\n"
+    "  float3 sm = vb.rgb / ft_w(vb.a);\n"
+    "  v /= nn; lo /= nn; hi /= nn;\n"
+    "  float4 d = hi - lo;\n"
+    "  float4 t0 = saturate((v - lo) / max(d, 1.0 / 1024.0));\n"
+    "  float2 rg = (d.r >= d.g) ? float2(d.r, t0.r) : float2(d.g, t0.g);\n"
+    "  float2 ba = (d.b >= d.a) ? float2(d.b, t0.b) : float2(d.a, t0.a);\n"
+    "  float tm = (rg.x >= ba.x) ? rg.y : ba.y;\n"
+    "  float t1 = saturate((tm - 0.5) * (1.0 + 1.3 * (1.0 - rho)) + 0.5);\n"
+    "  t1 = t1 * t1 * (3.0 - 2.0 * t1);\n"
+    "  float4 sg = (abs(t0 - tm) <= abs(1.0 - t0 - tm)) ? 1.0 : -1.0;\n"
+    "  float4 e = clamp(v + sg * d * (t1 - tm), min(lo, v), max(hi, v));\n"
+    "  e = lerp(v, e, saturate(d * (255.0 / 24.0))) * nn;\n"
+    "  e.a = saturate(e.a);\n"
+    /* An Kanten der Deckkraft nur diese versteilen: die Farbe bleibt die
+       geglaettete, sonst entstuende ein dunkler Rand. */
+    "  float3 col = lerp(e.rgb / ft_w(e.a), sm, ft_m * saturate(4.0 * d.a / nn.x));\n"
+    "  return float4(clamp(col, cn, cx) * ft_w(e.a), e.a);\n"
+    "}\n"
     /* Gefiltertes Sampling: nur 2D-Texturen, nur wenn ein Texel groesser
        als ein Ausgabepixel ist (Vergroesserung, rho < 1). Filter nach
-       f_cfg.x (1 linear, 2 xbrz). Ausnahme: vergroessert das Spiel die
+       f_cfg.x (1 linear, 2 xbrz, 3 sharp). Ausnahme: vergroessert das Spiel die
        Textur schon in nativer Aufloesung (rho * Skala < 1) und verlangt
        dafuer lineare Filterung (0x83 Bit 1), wird bilinear gefiltert wie
        auf der Konsole; was nativ 1:1 erscheint (Schrift, 2D-Grafik), bekommt
@@ -929,11 +1007,13 @@ static const char *k_hlsl =
        beide Seiten aus (linear kostete sonst so viel wie xbrz). */
     "  [branch] if (!use) return sample_unit(unit, uv);\n"
     "  uint fl = (rfl >> (2u * unit)) & 3u;\n"
+    "  ft_m = (float)c2.z;\n"
     "  float4 r;\n"
     "  [branch] if ((c2.y != 0u && rho * (float)f_cfg.y < 0.99) || f_cfg.x == 1u)\n"
     "    r = ft_linear(unit, p, w, h, rc, fl);\n"
+    "  else [branch] if (f_cfg.x == 3u) r = ft_sharp(unit, p, rho, w, h, rc, fl);\n"
     "  else r = ft_xbrz(unit, p, rho, w, h, rc, fl);\n"
-    "  float3 rgb = (r.a > 0.0) ? r.rgb / r.a : float3(0.0, 0.0, 0.0);\n"
+    "  float3 rgb = r.rgb / ft_w(r.a);\n"
     "  return (uint4)round(saturate(float4(rgb, r.a)) * 255.0);\n"
     "}\n"
     /* Alle drei Einheiten in einer Schleife (der Filter steht so nur einmal
@@ -2405,6 +2485,27 @@ static int pica_logic_active(const HwDrawState *st) {
     return !st->blend_enable && (st->logic_op & 0xFu) != 3u;
 }
 
+/* Texturfilter: ist das Alpha der Textureinheit u Deckkraft? Nur wenn der
+ * Draw mit dem Quellalpha mischt oder danach aussortiert und keine TEV-Stufe
+ * es als Farboperanden (Maske) liest. Quellen/Operanden wie im TEV-Shader:
+ * je 4 Bit, 3..5 = Textur 0..2, Operand 2/3 = (1 -) Alpha. */
+static int tex_alpha_is_opacity(const HwDrawState *st, int u)
+{
+    uint32_t f = st->blend_src_rgb & 0xFu, g = st->blend_dst_rgb & 0xFu;
+    int used = st->alpha_test && st->alpha_func != 1u, i, k;
+    if (st->blend_enable && (f == 6u || f == 7u || g == 6u || g == 7u)) used = 1;
+    if (!used) return 0;
+    for (i = 0; i < 6; i++) {
+        uint32_t op = st->tev_ops[i] & 0xFu;
+        int n = op == 0u ? 1 : (op == 4u || op >= 8u) ? 3 : 2;
+        for (k = 0; k < n; k++)
+            if (((st->tev_src[i] >> (4 * k)) & 0xFu) == 3u + (uint32_t)u &&
+                (((st->tev_mod[i] >> (4 * k)) & 0xFu) | 1u) == 3u)
+                return 0;
+    }
+    return 1;
+}
+
 static void set_constants(const HwDrawState *st, const ID3D11ShaderResourceView *srv[3]) {
     D3D11_MAPPED_SUBRESOURCE map;
     CbData cb;
@@ -2449,8 +2550,9 @@ static void set_constants(const HwDrawState *st, const ID3D11ShaderResourceView 
         cb.u[148 + i * 4 + 2] = st->tex[i].filter;
         cb.u[148 + i * 4 + 3] = st->tex[i].type;
         cb.u[160 + i * 4 + 0] = (g_texbind[i] >= 0) ? 1u : 0u;
-        /* k_tex2[i].y: nur die Texturfilter-Variante liest es */
+        /* k_tex2[i].yz: nur die Texturfilter-Variante liest sie */
         cb.u[160 + i * 4 + 1] = st->tex[i].mag_linear ? 1u : 0u;
+        cb.u[160 + i * 4 + 2] = (uint32_t)tex_alpha_is_opacity(st, i);
     }
     cb.u[176] = (uint32_t)pica_shader_blend(st);
     cb.u[177] = pica_logic_active(st) ? (st->logic_op & 0xFu) : 0u;
@@ -3833,7 +3935,7 @@ void hw_set_scale(int s)
 
 void hw_set_texture_filter(int mode)
 {
-    if (mode < HW_TEXFILTER_NONE || mode > HW_TEXFILTER_XBRZ) mode = HW_TEXFILTER_NONE;
+    if (mode < HW_TEXFILTER_NONE || mode > HW_TEXFILTER_SHARP) mode = HW_TEXFILTER_NONE;
     hw_lock_enter();
     if (mode != g_texfilter) {
         /* laufenden Batch noch mit dem alten Filter zeichnen */
@@ -3856,6 +3958,7 @@ int hw_texture_filter_parse(const char *name)
     if (_stricmp(name, "none") == 0) return HW_TEXFILTER_NONE;
     if (_stricmp(name, "linear") == 0) return HW_TEXFILTER_LINEAR;
     if (_stricmp(name, "xbrz") == 0) return HW_TEXFILTER_XBRZ;
+    if (_stricmp(name, "sharp") == 0) return HW_TEXFILTER_SHARP;
     return -1;
 }
 
@@ -3864,6 +3967,7 @@ const char *hw_texture_filter_name(int mode)
     switch (mode) {
     case HW_TEXFILTER_LINEAR: return "linear";
     case HW_TEXFILTER_XBRZ: return "xbrz";
+    case HW_TEXFILTER_SHARP: return "sharp";
     default: return "none";
     }
 }

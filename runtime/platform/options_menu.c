@@ -33,7 +33,7 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
     { TAB_VIEW, { L"Aufl\u00f6sung", L"Resolution" },
       { L"H\u00f6her = sch\u00e4rfere 3D-Grafik", L"Higher = sharper 3D graphics" } },
     { TAB_VIEW, { L"Texturfilter", L"Texture filter" },
-      { L"Gl\u00e4ttet Texturen, ab Aufl\u00f6sung 2x", L"Smooths textures, from resolution 2x" } },
+      { L"Scharf macht Schrift klar (ab 2x)", L"Sharp makes text crisp (from 2x)" } },
     { TAB_VIEW, { L"Bildrate anzeigen", L"Show frame rate" },
       { L"FPS des Spiels oben links", L"Game FPS in the top left corner" } },
     { TAB_TOUCH, { L"Klein im Hauptbild", L"Small overlay" },
@@ -57,6 +57,7 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
 };
 
 static const Txt k_on = { L"An", L"On" }, k_off = { L"Aus", L"Off" };
+static const Txt k_sharp = { L"Scharf", L"Sharp" };
 static const Txt k_layouts[WIN_LAYOUT_N] = {
     { L"\u00dcbereinander", L"Stacked" },
     { L"Nebeneinander", L"Side by side" },
@@ -176,7 +177,8 @@ static void row_value(int id, wchar_t *out, size_t n)
         case R_FILTER: {
             int f = hw_texture_filter();
             swprintf(out, n, L"%ls", f == HW_TEXFILTER_NONE ? tr(&k_off)
-                                   : f == HW_TEXFILTER_LINEAR ? L"Linear" : L"xBRZ");
+                                   : f == HW_TEXFILTER_LINEAR ? L"Linear"
+                                   : f == HW_TEXFILTER_XBRZ ? L"xBRZ" : tr(&k_sharp));
             break;
         }
         case R_FPS: swprintf(out, n, L"%ls", tr(win_fps_overlay() ? &k_on : &k_off)); break;
@@ -249,7 +251,7 @@ static void row_step(int id, int dir)
             win_config_set("display", "scale", v);
             break;
         case R_FILTER:
-            i = (hw_texture_filter() + dir + 3) % 3;
+            i = (hw_texture_filter() + dir + 4) % 4;
             hw_set_texture_filter(i);
             win_config_set("display", "texture_filter", hw_texture_filter_name(i));
             break;

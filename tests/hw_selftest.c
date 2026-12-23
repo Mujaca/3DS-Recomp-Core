@@ -1761,6 +1761,7 @@ static void test_cov_spans(void)
  *     Saum aus den transparenten Texeln. */
 #define TF_DISP 0x00300000u
 static uint32_t g_tf_mag;                /* tex[0].mag_linear */
+static int g_tf_mask;                    /* Alpha ist keine Deckkraft */
 
 static void tf_texel(ArmCpu *c, int s, int t, uint32_t rgba)
 {
@@ -1797,6 +1798,11 @@ static void tf_draw(ArmCpu *c)
     st.tex[0].wrap_t = 0u;
     st.tex[0].mag_linear = g_tf_mag;
     st.tev_src[0] = 0x00030003u;             /* Replace(Texture0) */
+    if (!g_tf_mask) {                        /* Alpha-Test: Alpha > 0 */
+        st.alpha_test = 1;
+        st.alpha_func = 6u;
+        st.alpha_ref = 0u;
+    }
     hw_begin_draw(&st);
     hw_triangles(quad, 6);
     hw_flush_to_guest();
@@ -2289,11 +2295,11 @@ static void test_blend_edges(ArmCpu *c)
 
 static void test_texture_filter(ArmCpu *c)
 {
-    static unsigned char g1[1024], g4n[1024], g4x[1024], g4l[1024];
-    static unsigned char hdn[64 * 64 * 4], hdx[64 * 64 * 4], hdl[64 * 64 * 4];
-    int s, t, w = 0, h = 0, wx = 0, hx = 0, wl = 0, hl = 0, x, y;
-    int blocky = 1, mid_n = 0, mid_x = 0, mid_l = 0, green = 0, halo = 0;
-    double en, ex;
+    static unsigned char g1[1024], g4n[1024], g4x[1024], g4l[1024], g4s[1024];
+    static unsigned char hdn[64 * 64 * 4], hdx[64 * 64 * 4], hdl[64 * 64 * 4], hds[64 * 64 * 4];
+    int s, t, w = 0, h = 0, wx = 0, hx = 0, wl = 0, hl = 0, wh = 0, hh = 0, x, y;
+    int blocky = 1, mid_n = 0, mid_x = 0, mid_l = 0, mid_s = 0, green = 0, halo = 0;
+    double en, ex, es;
 
     for (t = 0; t < 16; t++)
         for (s = 0; s < 16; s++)
@@ -2311,9 +2317,13 @@ static void test_texture_filter(ArmCpu *c)
     check(tf_render(c, 4, HW_TEXFILTER_LINEAR, g4l, hdl, (int)sizeof(hdl), &wl, &hl) &&
               wl == 64 && hl == 64,
           "Texturfilter: linear-Oberflaeche lesbar");
+    check(tf_render(c, 4, HW_TEXFILTER_SHARP, g4s, hds, (int)sizeof(hds), &wh, &hh) &&
+              wh == 64 && hh == 64,
+          "Texturfilter: sharp-Oberflaeche lesbar");
     check(any_nonzero(g1, 1024) && memcmp(g1, g4n, 1024) == 0 &&
-              memcmp(g1, g4x, 1024) == 0 && memcmp(g1, g4l, 1024) == 0,
-          "Texturfilter: Gastbild bitgleich (Skala 1, Skala 4 none/xbrz/linear)");
+              memcmp(g1, g4x, 1024) == 0 && memcmp(g1, g4l, 1024) == 0 &&
+              memcmp(g1, g4s, 1024) == 0,
+          "Texturfilter: Gastbild bitgleich (Skala 1, Skala 4 none/xbrz/linear/sharp)");
 
     for (y = 0; y < 64; y++)
         for (x = 0; x < 32; x++) {
@@ -2321,24 +2331,31 @@ static void test_texture_filter(ArmCpu *c)
             const unsigned char *pb = hdn + ((size_t)(y & ~3) * 64 + (x & ~3)) * 4;
             const unsigned char *px = hdx + ((size_t)y * 64 + x) * 4;
             const unsigned char *pl = hdl + ((size_t)y * 64 + x) * 4;
+            const unsigned char *ps = hds + ((size_t)y * 64 + x) * 4;
             if (memcmp(pn, pb, 4) != 0) blocky = 0;
             if (pn[3] != 0 && pn[3] != 255) mid_n++;
             if (px[3] != 0 && px[3] != 255) mid_x++;
             if (pl[3] != 0 && pl[3] != 255) mid_l++;
+            if (ps[3] > 16 && ps[3] < 239) mid_s++;
             /* Gruen nur aus dem Nachbarn moeglich (Glyphe weiss/transparent) */
-            if ((int)px[1] - (int)px[2] > 8 || (int)pl[1] - (int)pl[2] > 8) green++;
+            if ((int)px[1] - (int)px[2] > 8 || (int)pl[1] - (int)pl[2] > 8 ||
+                (int)ps[1] - (int)ps[2] > 8) green++;
             /* roter Saum: sichtbares Pixel mit Rot deutlich ueber Gruen/Blau */
             if ((px[3] > 0 && (int)px[0] - (int)px[1] > 8) ||
-                (pl[3] > 0 && (int)pl[0] - (int)pl[1] > 8)) halo++;
+                (pl[3] > 0 && (int)pl[0] - (int)pl[1] > 8) ||
+                (ps[3] > 0 && (int)ps[0] - (int)ps[1] > 8)) halo++;
         }
     en = tf_edge_err(hdn, 64);
     ex = tf_edge_err(hdx, 64);
+    es = tf_edge_err(hds, 64);
     printf("     Texturfilter: Zwischenalpha none=%d xbrz=%d linear=%d, "
-           "Kantenfehler none=%.4f xbrz=%.4f, Gruen=%d Saum=%d\n",
-           mid_n, mid_x, mid_l, en, ex, green, halo);
+           "Kantenfehler none=%.4f xbrz=%.4f sharp=%.4f, Gruen=%d Saum=%d\n",
+           mid_n, mid_x, mid_l, en, ex, es, green, halo);
     check(blocky && mid_n == 0, "Texturfilter none: 4x4-Bloecke wie bisher");
     check(mid_x > 0 && mid_l > 0, "Texturfilter: glatte Kante (Zwischenwerte) mit xbrz/linear");
     check(ex < 0.5 * en, "Texturfilter xbrz: Kante naeher an der Geraden als die Treppe");
+    check(es < 0.5 * en && mid_s > 0 && mid_s < mid_l,
+          "Texturfilter sharp: glatte Kante, steiler als linear");
     check(green == 0, "Texturfilter: kein Bluten aus dem Nachbarn im Atlas");
     check(halo == 0, "Texturfilter: kein Farbsaum aus transparenten Texeln");
     /* Verlangt das Spiel lineare Vergroesserung, die Textur erscheint nativ
@@ -2351,6 +2368,34 @@ static void test_texture_filter(ArmCpu *c)
         g_tf_mag = 0u;
         check(memcmp(gm, g1, 1024) == 0 && memcmp(hdm, hdx, sizeof(hdm)) == 0,
               "Texturfilter: Spiel-Linearfilter bei nativ 1:1 -> xbrz wie gewaehlt");
+    }
+    /* Alpha als Maske statt Deckkraft (kein Mischen, kein Alpha-Test): die
+       Farbe darf nicht davon abhaengen. Gruene Schraege mit Alpha 0 neben
+       Schwarz mit Alpha 221 wie dieselbe mit Alpha 255 ueberall. */
+    {
+        static unsigned char gm[1024], hda[2][64 * 64 * 4];
+        int f, i, k, wm = 0, hm = 0, bad = 0, lit = 0;
+        g_tf_mask = 1;
+        for (f = HW_TEXFILTER_LINEAR; f <= HW_TEXFILTER_SHARP; f++) {
+            if (f == HW_TEXFILTER_XBRZ) continue;   /* Kantenwahl nutzt Alpha */
+            for (k = 0; k < 2; k++) {
+                for (t = 0; t < 16; t++)
+                    for (s = 0; s < 16; s++)
+                        tf_texel(c, s, t, s + t >= 8 ? (k ? 0x409060FFu : 0x40906000u)
+                                                     : (k ? 0x000000FFu : 0x000000DDu));
+                tf_render(c, 4, f, gm, hda[k], (int)sizeof(hda[k]), &wm, &hm);
+            }
+            for (y = 0; y < 64; y++)
+                for (x = 0; x < 32; x++)
+                    for (i = 0; i < 3; i++) {
+                        int o = (y * 64 + x) * 4 + i;
+                        if (abs((int)hda[0][o] - (int)hda[1][o]) > 2) bad++;
+                        if (hda[0][o] > 0x20) lit++;
+                    }
+        }
+        g_tf_mask = 0;
+        printf("     Texturfilter: Maske, abweichende Werte=%d\n", bad);
+        check(lit > 1000 && bad == 0, "Texturfilter: Alpha als Maske laesst die Farbe unberuehrt");
     }
     hw_set_texture_filter(HW_TEXFILTER_NONE);
     hw_set_scale(1);

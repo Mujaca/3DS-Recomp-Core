@@ -303,13 +303,14 @@ void hw_diag_waits(unsigned long long *lock_us, unsigned long long *readback_us)
 #define HW_TEXFILTER_NONE   0
 #define HW_TEXFILTER_LINEAR 1
 #define HW_TEXFILTER_XBRZ   2
+#define HW_TEXFILTER_SHARP  3
 void hw_set_texture_filter(int mode);
 int hw_texture_filter(void);
 /* Die Filter-Variante wird im Hintergrund uebersetzt (~13 s); bis dahin
  * zeigt der interne Durchgang ungefiltert. on = 1: der erste gefilterte
  * Durchgang wartet stattdessen (--deterministic, Selbsttest). */
 void hw_texture_filter_sync(int on);
-/* "none"/"linear"/"xbrz" -> HW_TEXFILTER_* (-1 = unbekannt) bzw. zurueck. */
+/* "none"/"linear"/"xbrz"/"sharp" -> HW_TEXFILTER_* (-1 = unbekannt) bzw. zurueck. */
 int hw_texture_filter_parse(const char *name);
 const char *hw_texture_filter_name(int mode);
 /* Selbsttest: Oberflaeche in interner Aufloesung zum Farbziel color_mem als
