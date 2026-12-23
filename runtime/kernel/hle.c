@@ -3043,6 +3043,12 @@ enum {
     CFG_COUNTRY_GB = 110,
 };
 
+static uint8_t g_language = CFG_LANGUAGE_EN;
+
+void hle_set_language(int id) {
+    if (id >= 1 && id <= 5) g_language = (uint8_t)id;
+}
+
 static int cfg_write_block(uint32_t block, uint8_t *dst, uint32_t size) {
     memset(dst, 0, size);
     switch (block) {
@@ -3083,8 +3089,8 @@ static int cfg_write_block(uint32_t block, uint8_t *dst, uint32_t size) {
         case 0x000A0001:  /* BirthdayBlock { month, day } */
             if (size >= 2) { dst[0] = 11; dst[1] = 7; }
             break;
-        case 0x000A0002:  /* LanguageBlock: Englisch */
-            if (size >= 1) dst[0] = (uint8_t)CFG_LANGUAGE_EN;
+        case 0x000A0002:  /* LanguageBlock (hle_set_language) */
+            if (size >= 1) dst[0] = g_language;
             break;
         case 0x000B0000:  /* CountryInfoBlock { unknown[2], state, country } */
             if (size >= 4) { dst[2] = 2; dst[3] = (uint8_t)CFG_COUNTRY_GB; }

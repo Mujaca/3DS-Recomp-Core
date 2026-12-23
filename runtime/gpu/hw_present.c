@@ -99,6 +99,12 @@ static unsigned char *g_txt_rgba;       /* TXT_W x TXT_H RGBA */
 static char g_txt_key[2048];
 static int g_txt_w, g_txt_h, g_txt_dirty;
 
+/* Optionsmenue ueber dem unteren Bildschirm (hwp_set_overlay). */
+static ID3D11Texture2D *g_ovl;
+static ID3D11ShaderResourceView *g_ovl_srv;
+static int g_ovl_w, g_ovl_h, g_ovl_on, g_ovl_rect[4];
+static unsigned g_ovl_serial;
+
 typedef struct { float dst[4]; float src[4]; uint32_t m[4]; } PCb;
 
 static void rel(IUnknown **p)
@@ -145,6 +151,81 @@ static int create_canvas(void)
     if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_txt, NULL,
                                                      &g_txt_srv))) return 0;
     return 1;
+}
+
+int hwp_set_scale(int scale)
+{
+    int ok, old = hw_scale();
+    if (!g_on) return 0;
+    hw_set_scale(scale);
+    if (hw_scale() == g_s) return 1;
+    hw_lock();
+    g_s = hw_scale();
+    g_have_frame = 0;
+    REL(g_txt_srv);
+    REL(g_txt);
+    REL(g_upload_srv);
+    REL(g_upload);
+    REL(g_canvas_srv);
+    REL(g_canvas_rtv);
+    REL(g_canvas);
+    ok = create_canvas();
+    g_txt_dirty = 1;
+    hw_unlock();
+    if (!ok && scale != old) {              /* zu wenig Grafikspeicher */
+        printf("[present] interne Aufloesung %dx nicht moeglich\n", scale);
+        return hwp_set_scale(old);
+    }
+    printf("[present] interne Aufloesung %dx\n", g_s);
+    return ok;
+}
+
+void hwp_set_overlay(const uint8_t *rgba, int w, int h, unsigned serial,
+                     int x, int y, int cw, int ch)
+{
+    D3D11_TEXTURE2D_DESC td;
+    if (!g_on) return;
+    if (rgba == NULL) {
+        g_ovl_on = 0;
+        return;
+    }
+    g_ovl_rect[0] = x;
+    g_ovl_rect[1] = y;
+    g_ovl_rect[2] = cw;
+    g_ovl_rect[3] = ch;
+    if (g_ovl != NULL && serial == g_ovl_serial) {
+        g_ovl_on = 1;
+        return;
+    }
+    hw_lock();
+    if (g_ovl == NULL || g_ovl_w != w || g_ovl_h != h) {
+        REL(g_ovl_srv);
+        REL(g_ovl);
+        memset(&td, 0, sizeof(td));
+        td.Width = (UINT)w;
+        td.Height = (UINT)h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_ovl)) ||
+            FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_ovl, NULL,
+                                                         &g_ovl_srv))) {
+            REL(g_ovl_srv);
+            REL(g_ovl);
+        }
+        g_ovl_w = w;
+        g_ovl_h = h;
+    }
+    g_ovl_on = g_ovl != NULL;
+    if (g_ovl_on) {
+        ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_ovl, 0, NULL, rgba,
+                                              (UINT)w * 4, 0);
+        g_ovl_serial = serial;
+    }
+    hw_unlock();
 }
 
 int hwp_init(int canvas_w, int canvas_h)
@@ -260,6 +341,9 @@ void hwp_shutdown(void)
         REL(g_chain[i].sc);
         memset(&g_chain[i], 0, sizeof(g_chain[i]));
     }
+    REL(g_ovl_srv);
+    REL(g_ovl);
+    g_ovl_on = 0;
     REL(g_txt_srv);
     REL(g_txt);
     REL(g_bs_alpha);
@@ -595,14 +679,13 @@ static void txt_render(const char *const *lines, int nlines)
     memcpy(g_txt_key, key, k + 1);
 }
 
-int hwp_present(void *hwnd, int cw, int ch, int dst_x, int dst_y, int dst_w, int dst_h,
-                int src_x, int src_y, int src_w, int src_h,
+int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
                 const char *const *lines, int nlines)
 {
     static const float black[4] = { 0, 0, 0, 1 };
     HwpChain *c;
     PCb cb;
-    int ok = 0;
+    int ok = 0, k;
     unsigned long long t_lock = 0, t_pres = 0, t;
     if (!g_on || hwnd == NULL || cw <= 0 || ch <= 0) return 0;
     if (nlines > 0) txt_render(lines, nlines);
@@ -612,7 +695,12 @@ int hwp_present(void *hwnd, int cw, int ch, int dst_x, int dst_y, int dst_w, int
     if (c == NULL) goto out;
     dc_setup(c->rtv, cw, ch);
     ID3D11DeviceContext_ClearRenderTargetView(g_dc, c->rtv, black);
-    if (g_have_frame && src_w > 0 && src_h > 0) {
+    for (k = 0; g_have_frame && k < nviews; k++) {
+        int dst_x = views[k].dst_x, dst_y = views[k].dst_y;
+        int dst_w = views[k].dst_w, dst_h = views[k].dst_h;
+        int src_x = views[k].src_x, src_y = views[k].src_y;
+        int src_w = views[k].src_w, src_h = views[k].src_h;
+        if (src_w <= 0 || src_h <= 0) continue;
         /* Vergroessern: naechster Nachbar (wie bisher per GDI), Verkleinern
            gegenueber der internen Aufloesung: linear. */
         double ratio = (double)dst_w / ((double)src_w * g_s);
@@ -627,6 +715,24 @@ int hwp_present(void *hwnd, int cw, int ch, int dst_x, int dst_y, int dst_w, int
         set_cb(&cb);
         ID3D11DeviceContext_PSSetSamplers(g_dc, 0, 1, &smp);
         ID3D11DeviceContext_PSSetShaderResources(g_dc, 0, 1, &g_canvas_srv);
+        ID3D11DeviceContext_Draw(g_dc, 4, 0);
+    }
+    for (k = 0; g_have_frame && g_ovl_on && k < nviews; k++) {
+        const HwpView *v = &views[k];
+        double sx = (double)v->dst_w / v->src_w, sy = (double)v->dst_h / v->src_h;
+        if (g_ovl_rect[0] < v->src_x || g_ovl_rect[1] < v->src_y ||
+            g_ovl_rect[0] + g_ovl_rect[2] > v->src_x + v->src_w ||
+            g_ovl_rect[1] + g_ovl_rect[3] > v->src_y + v->src_h) continue;
+        memset(&cb, 0, sizeof(cb));
+        ndc_rect(cb.dst, v->dst_x + (g_ovl_rect[0] - v->src_x) * sx,
+                 v->dst_y + (g_ovl_rect[1] - v->src_y) * sy,
+                 g_ovl_rect[2] * sx, g_ovl_rect[3] * sy, cw, ch);
+        cb.src[2] = cb.src[3] = 1.0f;
+        cb.m[0] = 3u;
+        set_cb(&cb);
+        ID3D11DeviceContext_OMSetBlendState(g_dc, g_bs_alpha, NULL, 0xFFFFFFFFu);
+        ID3D11DeviceContext_PSSetSamplers(g_dc, 0, 1, &g_samp_lin);
+        ID3D11DeviceContext_PSSetShaderResources(g_dc, 0, 1, &g_ovl_srv);
         ID3D11DeviceContext_Draw(g_dc, 4, 0);
     }
     if (nlines > 0 && g_txt_w > 0) {

@@ -37,6 +37,9 @@
 #include "logtee.h"
 #include "lua_host.h"
 #include "press_spec.h"
+#include "options_menu.h"
+#include "menu_paint.h"
+#include "host_output.h"
 #include "window.h"
 #include "game_config.h"
 
@@ -214,10 +217,51 @@ static void present_frame(void) {
     }
 }
 
+/* Optionsmenue (options_menu.c) ueber den unteren Bildschirm legen: mit
+ * D3D11 als eigene Ebene in Fensteraufloesung, zusaetzlich im CPU-Bild
+ * (GDI-Ausgabe und Screenshots). */
+static void overlay_options(void) {
+    unsigned serial = 0;
+    const uint8_t *img = opt_image(&serial);
+    hwp_set_overlay(img, MP_W, MP_H, serial, BOT_X, BOT_Y, MP_COLS, MP_ROWS);
+    if (img != NULL && (g_rgb_skip & 2) == 0) mp_blend_rgb(g_rgb, FB_W, FB_H, BOT_X, BOT_Y);
+}
+
+/* Spielsprache: port.ini [system] language, sonst die Windows-Sprache,
+ * soweit das Spiel sie kennt. Testlaeufe bleiben bei Englisch. */
+static int choose_language(int det) {
+    static const struct { const char *ini; int id, win; } k[] = {
+        {"en", 1, LANG_ENGLISH}, {"fr", 2, LANG_FRENCH}, {"de", 3, LANG_GERMAN},
+        {"it", 4, LANG_ITALIAN}, {"es", 5, LANG_SPANISH},
+    };
+    const char *e = getenv("HLE_LANG");
+    char v[16] = "";
+    size_t i;
+    if (e != NULL && *e) snprintf(v, sizeof(v), "%s", e);
+    else if (det) return 1;
+    else win_config_get("system", "language", v, sizeof(v));
+    for (i = 0; i < sizeof(k) / sizeof(k[0]); i++)
+        if (_stricmp(v, k[i].ini) == 0) return k[i].id;
+    for (i = 0; i < sizeof(k) / sizeof(k[0]); i++)
+        if (PRIMARYLANGID(GetUserDefaultUILanguage()) == k[i].win) return k[i].id;
+    return 1;
+}
+
 static int present_pane(const WinPresentInfo *in) {
-    return hwp_present(in->hwnd, in->client_w, in->client_h, in->vp.x, in->vp.y,
-                       in->vp.width, in->vp.height, in->src_x, in->src_y,
-                       in->src_w, in->src_h, in->status, in->nstatus);
+    HwpView v[2];
+    int i;
+    for (i = 0; i < in->nviews && i < 2; i++) {
+        const WinView *w = &in->views[i];
+        v[i].dst_x = w->vp.x;
+        v[i].dst_y = w->vp.y;
+        v[i].dst_w = w->vp.width;
+        v[i].dst_h = w->vp.height;
+        v[i].src_x = w->src_x;
+        v[i].src_y = w->src_y;
+        v[i].src_w = w->src_w;
+        v[i].src_h = w->src_h;
+    }
+    return hwp_present(in->hwnd, in->client_w, in->client_h, v, i, in->status, in->nstatus);
 }
 
 static void save_shot(const char *path) {
@@ -272,11 +316,15 @@ static void save_shot_numbered(const char *path, int frame) {
 static PressEv g_press[PRESS_MAX];
 static int g_press_n = 0;
 
+static int g_press_menu;             /* --press menu@..: Optionsmenue */
+
 static void press_apply(HleHidInput *hi, int frame, unsigned guest) {
+    g_press_menu = 0;
     for (int i = 0; i < g_press_n; i++) {
         PressEv *e = &g_press[i];
         if (!press_ev_active(e, frame, guest)) continue;
-        if (!strcmp(e->key, "a")) hi->a = 1;
+        if (!strcmp(e->key, "menu")) g_press_menu = 1;
+        else if (!strcmp(e->key, "a")) hi->a = 1;
         else if (!strcmp(e->key, "b")) hi->b = 1;
         else if (!strcmp(e->key, "x")) hi->x = 1;
         else if (!strcmp(e->key, "y")) hi->y = 1;
@@ -294,6 +342,41 @@ static void press_apply(HleHidInput *hi, int frame, unsigned guest) {
             hi->touch_y = (uint16_t)(e->ty < 0 ? 0 : e->ty > 239 ? 239 : e->ty);
         }
     }
+}
+
+/* Eingaben zuerst dem Optionsmenue anbieten; solange es sie braucht, sieht
+ * das Spiel nichts gedrueckt. */
+static void options_input(HleHidInput *hi, const WinInput *wi, int det) {
+    const int dead = 0x60;
+    OptInput in;
+    memset(&in, 0, sizeof(in));
+    in.up = hi->up || hi->circle_y > dead;
+    in.down = hi->down || hi->circle_y < -dead;
+    in.left = hi->left || hi->circle_x < -dead;
+    in.right = hi->right || hi->circle_x > dead;
+    in.a = hi->a != 0;
+    in.b = hi->b != 0;
+    in.l = hi->l != 0;
+    in.r = hi->r != 0;
+    in.menu = g_press_menu;
+    in.mx = in.my = -1;
+    if (hi->touch_pressed) {
+        in.mx = hi->touch_x;
+        in.my = hi->touch_y;
+        in.mdown = 1;
+    }
+    if (!det) {
+        int x, y, inside, down;
+        in.menu |= wi->menu || win_key_held(VK_ESCAPE) || win_key_held(VK_F1);
+        in.confirm = win_key_held(VK_RETURN);
+        if (!in.mdown && win_mouse_touch(&x, &y, &inside, &down) && inside) {
+            in.mx = x;
+            in.my = y;
+        }
+    }
+    in.buttons = hi->a || hi->b || hi->x || hi->y || hi->l || hi->r || hi->start ||
+                 hi->select || in.up || in.down || in.left || in.right;
+    if (opt_frame(&in)) memset(hi, 0, sizeof(*hi));
 }
 
 /* Lua-Mods (host.*): Maus/Tasten aus dem Fenster. Im deterministischen
@@ -487,6 +570,12 @@ int main(int argc, char **argv) {
         hle_set_mods(on, mods_dir != NULL ? mods_dir : "mods");
         if (on) printf("[port] Mods an: %s\n", mods_dir != NULL ? mods_dir : "mods");
     }
+    {
+        int lang = choose_language(det);
+        hle_set_language(lang);
+        opt_init(lang);
+        printf("[port] Sprache: %d\n", lang);
+    }
     hle_init(&g_cpu, romfs);
     arm_set_svc_handler(hle_svc);
     if (renderer_hw) gpu_pica_set_render_hw(1);
@@ -519,13 +608,17 @@ int main(int argc, char **argv) {
                    hw_scale() > 1 ? "" : " (wirkt erst ab --scale 2)");
         if (hwp_init(FB_W, FB_H)) win_set_present(present_pane, hwp_detach);
     }
+    {
+        char v[16];
+        if (win_config_get("sound", "volume", v, sizeof(v)) && v[0]) host_audio_set_volume(atoi(v));
+    }
     /* Unterer Screen als Touchflaeche; Tastenbelegung siehe window.h. */
     win_set_touch_rect(BOT_X, BOT_Y, 320, 240);
     /* Titelzeile ohne Diagnose; mit --debug / [debug] overlay = 1 kommen
        fps und Gast-Frames dazu, und das Fenster zeigt die Statuszeilen. */
     win_set_title(GAME_TITLE);
     win_status("Tasten: port.ini neben port.exe (Standard siehe docs/FRONTEND.md)", 2);
-    win_status("F11=Vollbild  Touch=Maus ueber dem unteren Screen", 3);
+    win_status("Esc/F1=Optionen  F11=Vollbild  Touch=Maus ueber dem unteren Screen", 3);
     {
         MluaHostOps ops;
         ops.mouse = det ? NULL : mods_mouse;
@@ -583,6 +676,7 @@ int main(int argc, char **argv) {
         hi.touch_pressed = wi.touch_pressed;
         hi.touch_x = (uint16_t)wi.touch_x; hi.touch_y = (uint16_t)wi.touch_y;
         press_apply(&hi, frames, hle_gsp_guest_frames());
+        options_input(&hi, &wi, det);
         hle_hid_set_input(&hi);
 
         {
@@ -607,6 +701,7 @@ int main(int argc, char **argv) {
             compose_frame(full);
         }
         if (hwp_active()) present_frame();
+        overlay_options();
         /* GDI-Bild nur aus vollstaendig dekodierten Bildern (ausgelassene
            Bildschirme waeren schwarz; dann bleibt das letzte stehen). */
         if (g_rgb_skip == 0) win_blit(g_rgb, FB_W, FB_H);

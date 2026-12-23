@@ -75,6 +75,14 @@ static void wav_write(const int16_t *stereo, unsigned frames) {
     }
 }
 
+static volatile long g_volume = 100;
+
+void host_audio_set_volume(int percent) {
+    g_volume = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+}
+
+int host_audio_volume(void) { return (int)g_volume; }
+
 static int queue_frame(const int16_t *stereo, unsigned frames) {
     int slot = -1;
     for (int i = 0; i < OUT_BUFFERS; i++) {
@@ -83,7 +91,13 @@ static int queue_frame(const int16_t *stereo, unsigned frames) {
         if (g_hdr[k].dwFlags & WHDR_DONE) { g_queued[k] = 0; slot = k; break; }
     }
     if (slot < 0) return 0;
-    if (stereo) memcpy(g_buf[slot], stereo, frames * 2 * sizeof(int16_t));
+    if (stereo && g_volume == 100) memcpy(g_buf[slot], stereo, frames * 2 * sizeof(int16_t));
+    else if (stereo) {
+        /* Quadratisch: gleiche Schritte klingen gleich gross. */
+        int g = (int)(g_volume * g_volume * 65536l / 10000l);
+        for (unsigned i = 0; i < frames * 2; i++)
+            ((int16_t *)g_buf[slot])[i] = (int16_t)(((int64_t)stereo[i] * g) >> 16);
+    }
     else memset(g_buf[slot], 0, frames * 2 * sizeof(int16_t));
     g_hdr[slot].dwBufferLength = frames * 2 * (DWORD)sizeof(int16_t);
     g_hdr[slot].dwFlags &= ~(DWORD)WHDR_DONE;

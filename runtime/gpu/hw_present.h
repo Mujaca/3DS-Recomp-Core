@@ -45,13 +45,26 @@ void hwp_shutdown(void);
 int hwp_frame(const unsigned char *mem, size_t mem_size, const HwpScreen scr[2],
               const uint8_t *rgb, int need_gpu);
 
-/* Ausschnitt (src_*, native Kanvaspixel) in das Rechteck dst_* des
+/* Ausschnitte (src_*, native Kanvaspixel) in die Rechtecke dst_* des
  * Fensters hwnd (Clientgroesse cw x ch) zeichnen, Rest schwarz, optional
  * Statuszeilen (GDI), dann Present. Rueckgabe 0 = nicht moeglich (der
  * Aufrufer zeichnet dann per GDI). */
-int hwp_present(void *hwnd, int cw, int ch, int dst_x, int dst_y, int dst_w, int dst_h,
-                int src_x, int src_y, int src_w, int src_h,
+typedef struct {
+    int dst_x, dst_y, dst_w, dst_h;
+    int src_x, src_y, src_w, src_h;
+} HwpView;
+int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
                 const char *const *lines, int nlines);
+
+/* Bild (w x h RGBA, nicht vormultipliziert) ueber das Kanvasrechteck x, y,
+ * cw, ch legen, in jedem Ausschnitt, der es enthaelt (Optionsmenue). Es
+ * wird in Fensteraufloesung gezeichnet. Kopiert nur bei neuem serial;
+ * rgba == NULL blendet es aus. */
+void hwp_set_overlay(const uint8_t *rgba, int w, int h, unsigned serial,
+                     int x, int y, int cw, int ch);
+
+/* Interne Aufloesung im Betrieb umstellen (hw_set_scale samt Kanvas). */
+int hwp_set_scale(int scale);
 
 /* Swapchain eines Fensters freigeben (vor DestroyWindow). */
 void hwp_detach(void *hwnd);

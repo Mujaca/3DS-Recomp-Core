@@ -12,6 +12,9 @@ int host_audio_open(void);
 void host_audio_push(const int16_t *stereo, unsigned frames);
 void host_audio_close(void);
 void host_audio_set_enabled(int enabled);
+/* Lautstaerke der Ausgabe in Prozent (0..100), wirkt ab dem naechsten Block. */
+void host_audio_set_volume(int percent);
+int host_audio_volume(void);
 unsigned host_audio_dropped(void);
 unsigned host_audio_underruns(void);
 

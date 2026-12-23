@@ -22,14 +22,16 @@ static int g_mouse_down = 0;
 static int g_touch_x = 0, g_touch_y = 240, g_touch_w = 320, g_touch_h = 240;
 static int g_has_touch_rect = 0;
 static int g_xinput_enabled = 1;
-static int g_layout_ini = 0;          /* [display] layout = split -> 1 */
+static int g_layout = WIN_LAYOUT_STACKED;
+static double g_wscale = 2.0;         /* [display] window_scale: Fensterpixel je Kanvaspixel */
+static int g_full_ini = 0;            /* [display] fullscreen = 1 */
 static int g_scale_ini = 0;           /* [display] scale = N (0 = nicht gesetzt) */
 static int g_debug_ini = 0;           /* [debug] overlay = 1 */
 static int g_debug_cli = -1;          /* --debug/--no-debug, -1 = port.ini */
 static int g_fps_ini = 0;             /* [debug] fps = 1 */
 static int g_fps_cli = -1;            /* --fps/--no-fps, -1 = port.ini */
 
-static int win_fps_overlay(void) {
+int win_fps_overlay(void) {
     return (g_fps_cli >= 0) ? g_fps_cli : g_fps_ini;
 }
 
@@ -104,9 +106,14 @@ static void write_default_config(const char *path) {
           "enabled = 1\n"
           "\n"
           "[display]\n"
-          "# single = ein Fenster mit beiden Screens, split = je Screen ein\n"
-          "# Fenster (auch per Startoption --split-screens).\n"
+          "# Alles hier laesst sich auch im Spiel einstellen (Esc oder F1).\n"
+          "# single = beide Screens untereinander, side = nebeneinander,\n"
+          "# large = oberer gross und unterer klein daneben, split = je Screen\n"
+          "# ein Fenster (auch per Startoption --split-screens).\n"
           "layout = single\n"
+          "# Fenstergroesse als Vielfaches der nativen Groesse, Vollbild 0/1.\n"
+          "window_scale = 2\n"
+          "fullscreen = 0\n"
           "# Interne Aufloesung des Hardware-Renderers (1..4, auch --scale N).\n"
           "scale = 1\n"
           "# Texturfilter fuer die Anzeige in interner Aufloesung (ab scale = 2):\n"
@@ -154,21 +161,37 @@ static char *trim(char *s) {
     return s;
 }
 
+static const struct { const char *name; int vk; } g_key_names[] = {
+    {"Enter", VK_RETURN}, {"Return", VK_RETURN}, {"Backspace", VK_BACK},
+    {"Tab", VK_TAB}, {"Escape", VK_ESCAPE}, {"Esc", VK_ESCAPE},
+    {"Space", VK_SPACE}, {"Up", VK_UP}, {"Down", VK_DOWN},
+    {"Left", VK_LEFT}, {"Right", VK_RIGHT}, {"Home", VK_HOME},
+    {"End", VK_END}, {"PageUp", VK_PRIOR}, {"PageDown", VK_NEXT},
+    {"Insert", VK_INSERT}, {"Delete", VK_DELETE}, {"Del", VK_DELETE},
+    {"Shift", VK_SHIFT}, {"Ctrl", VK_CONTROL}, {"Control", VK_CONTROL},
+    {"Alt", VK_MENU}, {"None", 0},
+    {"F1", VK_F1}, {"F2", VK_F2}, {"F3", VK_F3}, {"F4", VK_F4},
+    {"F5", VK_F5}, {"F6", VK_F6}, {"F7", VK_F7}, {"F8", VK_F8},
+    {"F9", VK_F9}, {"F10", VK_F10}, {"F11", VK_F11}, {"F12", VK_F12},
+};
+
+/* Name, den key_name_to_vk wieder liest. */
+void win_key_name(int vk, char *out, size_t n) {
+    size_t i;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        snprintf(out, n, "%c", vk);
+        return;
+    }
+    for (i = 0; i < sizeof(g_key_names) / sizeof(g_key_names[0]); i++)
+        if (g_key_names[i].vk == vk) {
+            snprintf(out, n, "%s", g_key_names[i].name);
+            return;
+        }
+    snprintf(out, n, "0x%02X", vk & 255);
+}
+
 /* -1 = unbekannt (Standard bleibt), 0 = NONE, sonst Win32-VK. */
 static int key_name_to_vk(const char *s) {
-    static const struct { const char *name; int vk; } named[] = {
-        {"ENTER", VK_RETURN}, {"RETURN", VK_RETURN}, {"BACKSPACE", VK_BACK},
-        {"TAB", VK_TAB}, {"ESCAPE", VK_ESCAPE}, {"ESC", VK_ESCAPE},
-        {"SPACE", VK_SPACE}, {"UP", VK_UP}, {"DOWN", VK_DOWN},
-        {"LEFT", VK_LEFT}, {"RIGHT", VK_RIGHT}, {"HOME", VK_HOME},
-        {"END", VK_END}, {"PAGEUP", VK_PRIOR}, {"PAGEDOWN", VK_NEXT},
-        {"INSERT", VK_INSERT}, {"DELETE", VK_DELETE}, {"DEL", VK_DELETE},
-        {"SHIFT", VK_SHIFT}, {"CTRL", VK_CONTROL}, {"CONTROL", VK_CONTROL},
-        {"ALT", VK_MENU}, {"NONE", 0},
-        {"F1", VK_F1}, {"F2", VK_F2}, {"F3", VK_F3}, {"F4", VK_F4},
-        {"F5", VK_F5}, {"F6", VK_F6}, {"F7", VK_F7}, {"F8", VK_F8},
-        {"F9", VK_F9}, {"F10", VK_F10}, {"F11", VK_F11}, {"F12", VK_F12},
-    };
     size_t i;
     if (s == NULL || *s == '\0') return -1;
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
@@ -177,8 +200,8 @@ static int key_name_to_vk(const char *s) {
         if (end != NULL && *end == '\0' && v >= 0 && v <= 255) return (int)v;
         return -1;
     }
-    for (i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
-        if (ieq(s, named[i].name)) return named[i].vk;
+    for (i = 0; i < sizeof(g_key_names) / sizeof(g_key_names[0]); i++) {
+        if (ieq(s, g_key_names[i].name)) return g_key_names[i].vk;
     }
     if (strlen(s) == 1 && isalnum((unsigned char)s[0])) {
         return (int)toupper((unsigned char)s[0]);
@@ -186,27 +209,45 @@ static int key_name_to_vk(const char *s) {
     return -1;
 }
 
+static const struct { const char *name; size_t off; } g_slots[] = {
+    {"A", offsetof(KeyMap, a)}, {"B", offsetof(KeyMap, b)},
+    {"X", offsetof(KeyMap, x)}, {"Y", offsetof(KeyMap, y)},
+    {"L", offsetof(KeyMap, l)}, {"R", offsetof(KeyMap, r)},
+    {"START", offsetof(KeyMap, start)}, {"SELECT", offsetof(KeyMap, select)},
+    {"CIRCLE_UP", offsetof(KeyMap, circle_up)},
+    {"CIRCLE_DOWN", offsetof(KeyMap, circle_down)},
+    {"CIRCLE_LEFT", offsetof(KeyMap, circle_left)},
+    {"CIRCLE_RIGHT", offsetof(KeyMap, circle_right)},
+    {"UP", offsetof(KeyMap, up)}, {"DOWN", offsetof(KeyMap, down)},
+    {"LEFT", offsetof(KeyMap, left)}, {"RIGHT", offsetof(KeyMap, right)},
+};
+#define N_SLOTS ((int)(sizeof(g_slots) / sizeof(g_slots[0])))
+
 static int *map_slot(KeyMap *m, const char *name) {
-    static const struct { const char *name; size_t off; } slots[] = {
-        {"A", offsetof(KeyMap, a)}, {"B", offsetof(KeyMap, b)},
-        {"X", offsetof(KeyMap, x)}, {"Y", offsetof(KeyMap, y)},
-        {"L", offsetof(KeyMap, l)}, {"R", offsetof(KeyMap, r)},
-        {"START", offsetof(KeyMap, start)}, {"SELECT", offsetof(KeyMap, select)},
-        {"UP", offsetof(KeyMap, up)}, {"DOWN", offsetof(KeyMap, down)},
-        {"LEFT", offsetof(KeyMap, left)}, {"RIGHT", offsetof(KeyMap, right)},
-        {"CIRCLE_UP", offsetof(KeyMap, circle_up)},
-        {"CIRCLE_DOWN", offsetof(KeyMap, circle_down)},
-        {"CIRCLE_LEFT", offsetof(KeyMap, circle_left)},
-        {"CIRCLE_RIGHT", offsetof(KeyMap, circle_right)},
-    };
-    size_t i;
-    for (i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
-        if (ieq(name, slots[i].name)) {
-            return (int *)((char *)m + slots[i].off);
-        }
-    }
+    int i;
+    for (i = 0; i < N_SLOTS; i++)
+        if (ieq(name, g_slots[i].name)) return (int *)((char *)m + g_slots[i].off);
     return NULL;
 }
+
+int win_keymap_count(void) { return N_SLOTS; }
+const char *win_keymap_name(int slot) { return g_slots[slot].name; }
+int win_keymap_vk(int slot) { return *(int *)((char *)&g_map + g_slots[slot].off); }
+void win_keymap_set(int slot, int vk) {
+    int i;
+    /* Eine Taste gehoert zu genau einer Funktion: die alte tauscht. */
+    for (i = 0; i < N_SLOTS; i++)
+        if (i != slot && win_keymap_vk(i) == vk) {
+            char name[16];
+            *(int *)((char *)&g_map + g_slots[i].off) = win_keymap_vk(slot);
+            win_key_name(win_keymap_vk(slot), name, sizeof(name));
+            win_config_set("keys", g_slots[i].name, name);
+        }
+    *(int *)((char *)&g_map + g_slots[slot].off) = vk;
+}
+
+int win_gamepad(void) { return g_xinput_enabled; }
+void win_set_gamepad(int on) { g_xinput_enabled = on != 0; }
 
 static void load_config(void) {
     char path[MAX_PATH + 32];
@@ -245,8 +286,15 @@ static void load_config(void) {
             } else if (ieq(section, "gamepad") && ieq(key, "enabled")) {
                 g_xinput_enabled = (atoi(val) != 0);
             } else if (ieq(section, "display") && ieq(key, "layout")) {
-                if (ieq(val, "split")) g_layout_ini = 1;
-                else if (ieq(val, "single")) g_layout_ini = 0;
+                if (ieq(val, "split")) g_layout = WIN_LAYOUT_SPLIT;
+                else if (ieq(val, "side")) g_layout = WIN_LAYOUT_SIDE;
+                else if (ieq(val, "large")) g_layout = WIN_LAYOUT_LARGE;
+                else if (ieq(val, "single")) g_layout = WIN_LAYOUT_STACKED;
+            } else if (ieq(section, "display") && ieq(key, "window_scale")) {
+                double v = atof(val);
+                if (v >= 0.5 && v <= 16.0) g_wscale = v;
+            } else if (ieq(section, "display") && ieq(key, "fullscreen")) {
+                g_full_ini = (atoi(val) != 0);
             } else if (ieq(section, "debug") && ieq(key, "overlay")) {
                 g_debug_ini = (atoi(val) != 0);
             } else if (ieq(section, "debug") && ieq(key, "fps")) {
@@ -291,6 +339,61 @@ int win_config_get(const char *section, const char *key, char *out, size_t n) {
     }
     fclose(f);
     return found;
+}
+
+int win_config_set(const char *section, const char *key, const char *value) {
+    char path[MAX_PATH + 32], tmp[MAX_PATH + 40], line[512], cur[32] = "";
+    int done = 0, in_sec = 0, ok;
+    FILE *in, *out;
+    config_path(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.neu", path);
+    in = fopen(path, "rb");
+    if (in == NULL) {
+        write_default_config(path);
+        in = fopen(path, "rb");
+    }
+    out = fopen(tmp, "wb");
+    if (out == NULL) {
+        if (in) fclose(in);
+        return 0;
+    }
+    while (in != NULL && fgets(line, sizeof(line), in) != NULL) {
+        char copy[512], *s, *eq;
+        snprintf(copy, sizeof(copy), "%s", line);
+        s = trim(copy);
+        if (*s == '[') {
+            char *close = strchr(s, ']');
+            if (close != NULL) *close = 0;
+            /* Abschnitt endet, ohne dass der Schluessel kam: anhaengen. */
+            if (in_sec && !done) {
+                fprintf(out, "%s = %s\n", key, value);
+                done = 1;
+            }
+            snprintf(cur, sizeof(cur), "%s", trim(s + 1));
+            in_sec = ieq(cur, section);
+        } else if (in_sec && *s != '#' && *s != ';' && (eq = strchr(s, '=')) != NULL) {
+            *eq = 0;
+            if (ieq(trim(s), key)) {
+                if (!done) fprintf(out, "%s = %s\n", key, value);
+                done = 1;
+                continue;
+            }
+        }
+        fputs(line, out);
+        if (line[0] && line[strlen(line) - 1] != '\n' && strlen(line) + 1 < sizeof(line))
+            fputs("\n", out);
+    }
+    if (!done) {
+        if (!in_sec) fprintf(out, "\n[%s]\n", section);
+        fprintf(out, "%s = %s\n", key, value);
+    }
+    if (in) fclose(in);
+    ok = !ferror(out);
+    if (fclose(out) != 0) ok = 0;
+    /* Erst die fertige Datei ersetzt die alte. */
+    if (ok) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!ok) DeleteFileA(tmp);
+    return ok;
 }
 
 /* ---- XInput (optional, per LoadLibrary; kein harter Link) ---- */
@@ -353,6 +456,7 @@ static int xinput_poll(WinInput *out) {
             if (b & 0x0002) out->down = 1;
             if (b & 0x0004) out->left = 1;
             if (b & 0x0008) out->right = 1;
+            if (b & 0x0080) out->menu = 1;
             {
                 long lx = st.Gamepad.sThumbLX;
                 long ly = st.Gamepad.sThumbLY;
@@ -381,9 +485,10 @@ static int xinput_poll(WinInput *out) {
  * Fensterschicht aendert nur die Anzeige, nie den Gastzustand. */
 typedef struct {
     HWND hwnd;
-    int src_x, src_y, src_w, src_h;   /* Ausschnitt des Kanvas */
-    WinViewport vp;
-    BITMAPINFO bi;                    /* Hoehe = src_h (top-down) */
+    WinView view[2];                  /* gezeigte Ausschnitte des Kanvas */
+    double lx[2], ly[2], ls[2];       /* Lage und Massstab im Layout (vw x vh) */
+    int nviews;
+    double vw, vh;                    /* Groesse des Layouts in Kanvaspixeln */
     HDC back_dc;                      /* Doppelpufferung, siehe draw() */
     HBITMAP back_bmp, back_old;
     int back_w, back_h;
@@ -395,6 +500,8 @@ typedef struct {
 static WinPane g_pane[2];
 static int g_npanes = 0;
 static int g_layout_cli = -1;         /* -1 = port.ini entscheidet */
+static int g_opened = 0;
+static char g_title[256];
 
 void win_set_split(int on) {
     g_layout_cli = on != 0;
@@ -407,25 +514,52 @@ static WinPane *pane_of(HWND hwnd) {
     return NULL;
 }
 
-static void pane_set_src(WinPane *p, int x, int y, int w, int h) {
-    p->src_x = x;
-    p->src_y = y;
-    p->src_w = w;
-    p->src_h = h;
-    memset(&p->bi, 0, sizeof(p->bi));
-    p->bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    p->bi.bmiHeader.biWidth = g_w;    /* Zeilenlaenge des ganzen Kanvas */
-    p->bi.bmiHeader.biHeight = -h;    /* top-down, ab Zeile src_y */
-    p->bi.bmiHeader.biPlanes = 1;
-    p->bi.bmiHeader.biBitCount = 32;
-    p->bi.bmiHeader.biCompression = BI_RGB;
+/* Ausschnitt x,y,w,h des Kanvas an (lx, ly) im Layout, Massstab ls. */
+static void pane_add_view(WinPane *p, int x, int y, int w, int h, double lx, double ly, double ls) {
+    int i = p->nviews++;
+    p->view[i].src_x = x;
+    p->view[i].src_y = y;
+    p->view[i].src_w = w;
+    p->view[i].src_h = h;
+    p->lx[i] = lx;
+    p->ly[i] = ly;
+    p->ls[i] = ls;
+    if (lx + w * ls > p->vw) p->vw = lx + w * ls;
+    if (ly + h * ls > p->vh) p->vh = ly + h * ls;
 }
 
 static void update_viewport(WinPane *p) {
     RECT rc;
-    if (p == NULL || p->hwnd == NULL) return;
+    WinViewport all;
+    int i;
+    if (p == NULL || p->hwnd == NULL || p->nviews == 0) return;
     GetClientRect(p->hwnd, &rc);
-    p->vp = win_fit_viewport((int)rc.right, (int)rc.bottom, p->src_w, p->src_h);
+    /* Hundertstel, damit auch krumme Layoutgroessen genau passen. */
+    all = win_fit_viewport((int)rc.right, (int)rc.bottom, (int)(p->vw * 100 + 0.5),
+                           (int)(p->vh * 100 + 0.5));
+    all.scale *= 100;
+    for (i = 0; i < p->nviews; i++) {
+        WinView *v = &p->view[i];
+        double s = all.scale * p->ls[i];
+        v->vp.scale = s;
+        v->vp.x = all.x + (int)(p->lx[i] * all.scale + 0.5);
+        v->vp.y = all.y + (int)(p->ly[i] * all.scale + 0.5);
+        v->vp.width = (int)(v->src_w * s + 0.5);
+        v->vp.height = (int)(v->src_h * s + 0.5);
+        if (v->vp.width < 1) v->vp.width = 1;
+        if (v->vp.height < 1) v->vp.height = 1;
+    }
+}
+
+/* Ausschnitt unter dem Fensterpunkt, sonst der naechstliegende letzte. */
+static const WinView *view_at(const WinPane *p, int x, int y) {
+    int i;
+    for (i = 0; i < p->nviews; i++) {
+        const WinViewport *v = &p->view[i].vp;
+        if (x >= v->x && y >= v->y && x < v->x + v->width && y < v->y + v->height)
+            return &p->view[i];
+    }
+    return p->nviews > 0 ? &p->view[p->nviews - 1] : NULL;
 }
 
 static void toggle_fullscreen(WinPane *p) {
@@ -513,10 +647,19 @@ static int overlay_lines(const void *pane, const char *out[10]) {
 
 static void draw_into(WinPane *p, HDC dc, const RECT *rc) {
     FillRect(dc, rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
-    if (g_dib) {
+    for (int k = 0; g_dib && k < p->nviews; k++) {
+        const WinView *v = &p->view[k];
+        BITMAPINFO bi;
+        memset(&bi, 0, sizeof(bi));
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = g_w;           /* Zeilenlaenge des ganzen Kanvas */
+        bi.bmiHeader.biHeight = -v->src_h;    /* top-down, ab Zeile src_y */
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
         /* Verkleinern: HALFTONE mittelt (sonst fehlen ganze Zeilen, Text
            zerfaellt); Vergroessern: naechster Nachbar (scharf, billig). */
-        if (p->vp.scale < 1.0) {
+        if (v->vp.scale < 1.0) {
             SetStretchBltMode(dc, HALFTONE);
             SetBrushOrgEx(dc, 0, 0, NULL);
         } else {
@@ -525,9 +668,9 @@ static void draw_into(WinPane *p, HDC dc, const RECT *rc) {
         /* Quelle ab Zeile src_y als eigenes top-down-Bitmap (Hoehe src_h):
            vermeidet die Y-Ursprungs-Mehrdeutigkeit von StretchDIBits bei
            top-down-DIBs. */
-        StretchDIBits(dc, p->vp.x, p->vp.y, p->vp.width, p->vp.height,
-                      p->src_x, 0, p->src_w, p->src_h,
-                      g_dib + (size_t)p->src_y * g_w * 4, &p->bi,
+        StretchDIBits(dc, v->vp.x, v->vp.y, v->vp.width, v->vp.height,
+                      v->src_x, 0, v->src_w, v->src_h,
+                      g_dib + (size_t)v->src_y * g_w * 4, &bi,
                       DIB_RGB_COLORS, SRCCOPY);
     }
     {
@@ -556,11 +699,8 @@ static void draw(WinPane *p, HDC dc) {
         info.pane = (int)(p - g_pane);
         info.client_w = rc.right - rc.left;
         info.client_h = rc.bottom - rc.top;
-        info.vp = p->vp;
-        info.src_x = p->src_x;
-        info.src_y = p->src_y;
-        info.src_w = p->src_w;
-        info.src_h = p->src_h;
+        info.views = p->view;
+        info.nviews = p->nviews;
         info.status = lines;
         info.nstatus = nlines;
         if (g_present_fn(&info)) return;
@@ -578,9 +718,10 @@ static void draw(WinPane *p, HDC dc) {
 static void mouse_to_canvas(WinPane *p, LPARAM lp) {
     int mx = (int)(short)LOWORD(lp);
     int my = (int)(short)HIWORD(lp);
-    if (p == NULL || p->vp.scale <= 0) return;
-    g_mouse_x = p->src_x + (int)floor((mx - p->vp.x) / p->vp.scale);
-    g_mouse_y = p->src_y + (int)floor((my - p->vp.y) / p->vp.scale);
+    const WinView *v = p != NULL ? view_at(p, mx, my) : NULL;
+    if (v == NULL || v->vp.scale <= 0) return;
+    g_mouse_x = v->src_x + (int)floor((mx - v->vp.x) / v->vp.scale);
+    g_mouse_y = v->src_y + (int)floor((my - v->vp.y) / v->vp.scale);
 }
 
 /* Mauszeiger ueber den Spielfenstern (host.set_cursor der Lua-Mods):
@@ -605,16 +746,19 @@ static WinPane *cursor_pane(int *cx, int *cy) {
     POINT pt;
     HWND h;
     WinPane *p;
+    const WinView *v;
     RECT rc;
     if (!GetCursorPos(&pt)) return NULL;
     h = WindowFromPoint(pt);
     p = pane_of(h);
-    if (p == NULL || p->vp.scale <= 0) return NULL;
+    if (p == NULL) return NULL;
     ScreenToClient(h, &pt);
     GetClientRect(h, &rc);
     if (pt.x < rc.left || pt.y < rc.top || pt.x >= rc.right || pt.y >= rc.bottom) return NULL;
-    *cx = p->src_x + (int)floor((pt.x - p->vp.x) / p->vp.scale);
-    *cy = p->src_y + (int)floor((pt.y - p->vp.y) / p->vp.scale);
+    v = view_at(p, (int)pt.x, (int)pt.y);
+    if (v == NULL || v->vp.scale <= 0) return NULL;
+    *cx = v->src_x + (int)floor((pt.x - v->vp.x) / v->vp.scale);
+    *cy = v->src_y + (int)floor((pt.y - v->vp.y) / v->vp.scale);
     return p;
 }
 
@@ -640,7 +784,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     WinPane *p = pane_of(hwnd);
     switch (msg) {
         case WM_DESTROY:
-            PostQuitMessage(0);
+            /* Beim Wechsel der Anordnung faellt ein Fenster weg, das kein
+               Pane mehr ist: das beendet das Spiel nicht. */
+            if (p != NULL) PostQuitMessage(0);
             return 0;
         case WM_SIZE:
             update_viewport(p);
@@ -648,7 +794,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             if (wp == VK_F11) {
-                if (p != NULL) toggle_fullscreen(p);
+                if (p != NULL && !(lp & (1l << 30))) {
+                    toggle_fullscreen(p);
+                    win_config_set("display", "fullscreen", win_fullscreen() ? "1" : "0");
+                }
                 return 0;
             }
             if (wp < 256) {
@@ -739,14 +888,167 @@ static HWND create_pane_window(const char *title, int x, int y, int cw, int ch) 
     return h;
 }
 
+/* Layout der Panes aufbauen (g_npanes, Ausschnitte); Fenster bleiben. */
+static void setup_views(void) {
+    int bx = g_touch_x, by = g_touch_y, bw = g_touch_w, bh = g_touch_h, i;
+    if (!g_has_touch_rect) {
+        bx = 0;
+        by = g_h / 2;
+        bw = g_w;
+        bh = g_h - g_h / 2;
+    }
+    for (i = 0; i < 2; i++) {
+        g_pane[i].nviews = 0;
+        g_pane[i].vw = g_pane[i].vh = 0;
+    }
+    g_npanes = 1;
+    if (g_layout == WIN_LAYOUT_SIDE) {
+        pane_add_view(&g_pane[0], 0, 0, g_w, g_h / 2, 0, 0, 1);
+        pane_add_view(&g_pane[0], bx, by, bw, bh, g_w, 0, 1);
+    } else if (g_layout == WIN_LAYOUT_LARGE) {
+        /* Unterer Bildschirm klein unten rechts neben dem oberen. */
+        const double s = 0.4;
+        pane_add_view(&g_pane[0], 0, 0, g_w, g_h / 2, 0, 0, 1);
+        pane_add_view(&g_pane[0], bx, by, bw, bh, g_w, g_h / 2 - bh * s, s);
+    } else if (g_layout == WIN_LAYOUT_SPLIT) {
+        g_npanes = 2;
+        pane_add_view(&g_pane[0], 0, 0, g_w, g_h / 2, 0, 0, 1);
+        pane_add_view(&g_pane[1], bx, by, bw, bh, 0, 0, 1);
+    } else {
+        pane_add_view(&g_pane[0], 0, 0, g_w, g_h, 0, 0, 1);
+    }
+}
+
+static void pane_monitor(const WinPane *p, RECT *work) {
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    SetRect(work, 0, 0, 1280, 720);
+    if (GetMonitorInfoA(MonitorFromWindow(p->hwnd, MONITOR_DEFAULTTOPRIMARY), &mi))
+        *work = mi.rcWork;
+}
+
+/* Clientgroesse beim Massstab s samt Rahmen: passt sie auf den Monitor? */
+static int pane_fits(const WinPane *p, double s, int *cw, int *ch, int *ww, int *wh) {
+    RECT work, rc = {0, 0, 0, 0};
+    *cw = (int)(p->vw * s + 0.5);
+    *ch = (int)(p->vh * s + 0.5);
+    rc.right = *cw;
+    rc.bottom = *ch;
+    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+    *ww = rc.right - rc.left;
+    *wh = rc.bottom - rc.top;
+    pane_monitor(p, &work);
+    return *ww <= work.right - work.left && *wh <= work.bottom - work.top;
+}
+
+/* Fenster auf Massstab s stellen, Mitte behalten, ganz auf dem Monitor. */
+static void pane_resize(WinPane *p, double s) {
+    RECT wr, work;
+    int cw, ch, ww, wh, x, y;
+    if (p->fullscreen || p->hwnd == NULL) return;
+    while (!pane_fits(p, s, &cw, &ch, &ww, &wh) && s > 0.5) s -= 0.05;
+    if (IsZoomed(p->hwnd)) ShowWindow(p->hwnd, SW_SHOWNOACTIVATE);
+    GetWindowRect(p->hwnd, &wr);
+    pane_monitor(p, &work);
+    x = wr.left + ((wr.right - wr.left) - ww) / 2;
+    y = wr.top + ((wr.bottom - wr.top) - wh) / 2;
+    if (x + ww > work.right) x = work.right - ww;
+    if (y + wh > work.bottom) y = work.bottom - wh;
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
+    SetWindowPos(p->hwnd, NULL, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+    update_viewport(p);
+}
+
+static void pane_destroy(WinPane *p) {
+    HWND h = p->hwnd;
+    back_buffer_free(p);
+    if (h == NULL) return;
+    if (g_detach_fn) g_detach_fn(h);
+    memset(p, 0, sizeof(*p));
+    DestroyWindow(h);
+}
+
+/* Zweites Fenster (Touchscreen) unter dem ersten anlegen. */
+static int open_second(void) {
+    RECT wr;
+    WinPane *b = &g_pane[1];
+    GetWindowRect(g_pane[0].hwnd, &wr);
+    b->hwnd = create_pane_window(g_title, wr.left, wr.bottom, (int)(b->vw * g_wscale),
+                                 (int)(b->vh * g_wscale));
+    if (b->hwnd == NULL) return 0;
+    pane_resize(b, g_wscale);
+    return 1;
+}
+
+int win_layout(void) { return g_layout; }
+
+void win_set_layout(int layout) {
+    if (layout < 0 || layout >= WIN_LAYOUT_N || layout == g_layout || !g_opened) return;
+    if (g_layout == WIN_LAYOUT_SPLIT) {
+        g_npanes = 1;
+        pane_destroy(&g_pane[1]);
+    }
+    g_layout = layout;
+    setup_views();
+    pane_resize(&g_pane[0], g_wscale);
+    update_viewport(&g_pane[0]);
+    if (layout == WIN_LAYOUT_SPLIT) {
+        if (!open_second()) {
+            g_layout = WIN_LAYOUT_STACKED;
+            setup_views();
+            pane_resize(&g_pane[0], g_wscale);
+        } else {
+            win_set_title(g_title);
+        }
+        if (!g_no_activate) SetForegroundWindow(g_pane[0].hwnd);
+    }
+}
+
+int win_fullscreen(void) { return g_npanes > 0 && g_pane[0].fullscreen; }
+
+void win_set_fullscreen(int on) {
+    if (g_npanes > 0 && g_pane[0].fullscreen != (on != 0)) toggle_fullscreen(&g_pane[0]);
+}
+
+void win_client_size(int *w, int *h) {
+    RECT rc = {0, 0, 0, 0};
+    if (g_npanes > 0) GetClientRect(g_pane[0].hwnd, &rc);
+    *w = rc.right;
+    *h = rc.bottom;
+}
+
+void win_size_step(int dir) {
+    static const double steps[] = {1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4, 5, 6, 8};
+    const int n = (int)(sizeof(steps) / sizeof(steps[0]));
+    int cw, ch, ww, wh, w, h, i, pick = -1;
+    char v[32];
+    if (g_npanes == 0 || g_pane[0].fullscreen) return;
+    win_client_size(&w, &h);
+    for (i = 0; i < n; i++) {
+        if (!pane_fits(&g_pane[0], steps[i], &cw, &ch, &ww, &wh)) break;
+        if (dir > 0 && cw > w + 1) { pick = i; break; }
+        if (dir < 0 && cw < w - 1) pick = i;
+    }
+    if (pick < 0) {                       /* am Ende: von vorn bzw. groesste */
+        if (dir > 0) pick = 0;
+        else pick = i > 0 ? i - 1 : 0;
+    }
+    g_wscale = steps[pick];
+    for (i = 0; i < g_npanes; i++) pane_resize(&g_pane[i], g_wscale);
+    snprintf(v, sizeof(v), "%g", g_wscale);
+    win_config_set("display", "window_scale", v);
+}
+
 int win_open(int width, int height, const char *title) {
     WNDCLASSA wc;
-    int split;
     g_w = width;
     g_h = height;
     load_config();
     xinput_init();
-    split = (g_layout_cli >= 0) ? g_layout_cli : g_layout_ini;
+    if (g_layout_cli >= 0) g_layout = g_layout_cli ? WIN_LAYOUT_SPLIT : WIN_LAYOUT_STACKED;
+    snprintf(g_title, sizeof(g_title), "%s", title ? title : "");
 
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = WndProc;
@@ -764,35 +1066,15 @@ int win_open(int width, int height, const char *title) {
     }
 
     memset(g_pane, 0, sizeof(g_pane));
-    if (!split) {
-        /* Beide Screens untereinander: 400x480, Standardmassstab 2x. */
-        g_npanes = 1;
-        pane_set_src(&g_pane[0], 0, 0, g_w, g_h);
-        g_pane[0].hwnd = create_pane_window(title, CW_USEDEFAULT, CW_USEDEFAULT,
-                                            g_w * 2, g_h * 2);
-        if (!g_pane[0].hwnd) return 0;
-    } else {
-        /* Oberer Screen (obere Kanvashaelfte) und darunter das Touch-
-           Rechteck (Standard bis win_set_touch_rect: untere Haelfte). */
-        RECT wr;
-        int bx, by;
-        g_npanes = 2;
-        pane_set_src(&g_pane[0], 0, 0, g_w, g_h / 2);
-        pane_set_src(&g_pane[1], 0, g_h / 2, g_w, g_h - g_h / 2);
-        g_pane[0].hwnd = create_pane_window(title, CW_USEDEFAULT, CW_USEDEFAULT,
-                                            g_pane[0].src_w * 2,
-                                            g_pane[0].src_h * 2);
-        if (!g_pane[0].hwnd) return 0;
-        GetWindowRect(g_pane[0].hwnd, &wr);
-        bx = wr.left;
-        by = wr.bottom;
-        g_pane[1].hwnd = create_pane_window(title, bx, by,
-                                            g_pane[1].src_w * 2,
-                                            g_pane[1].src_h * 2);
-        if (!g_pane[1].hwnd) return 0;
-    }
-    update_viewport(&g_pane[0]);
-    update_viewport(&g_pane[1]);
+    setup_views();
+    g_pane[0].hwnd = create_pane_window(title, CW_USEDEFAULT, CW_USEDEFAULT,
+                                        (int)(g_pane[0].vw * g_wscale),
+                                        (int)(g_pane[0].vh * g_wscale));
+    if (!g_pane[0].hwnd) return 0;
+    pane_resize(&g_pane[0], g_wscale);
+    if (g_npanes > 1 && !open_second()) return 0;
+    g_opened = 1;
+    if (g_full_ini && !g_no_activate) win_set_fullscreen(1);
     return 1;
 }
 
@@ -896,22 +1178,12 @@ void win_set_touch_rect(int x, int y, int w, int h) {
     g_touch_w = w;
     g_touch_h = h;
     g_has_touch_rect = (w > 0 && h > 0);
-    /* Split-Layout: das zweite Fenster zeigt genau den Touchscreen. */
-    if (g_npanes > 1 && g_has_touch_rect) {
-        WinPane *b = &g_pane[1];
-        pane_set_src(b, x, y, w, h);
-        if (!b->fullscreen && g_pane[0].hwnd && b->hwnd) {
-            /* Clientgroesse 2x, zentriert unter dem oberen Fenster. */
-            RECT top, rc = {0, 0, w * 2, h * 2};
-            AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-            GetWindowRect(g_pane[0].hwnd, &top);
-            SetWindowPos(b->hwnd, NULL,
-                         top.left + ((top.right - top.left) -
-                                     (rc.right - rc.left)) / 2,
-                         top.bottom, rc.right - rc.left, rc.bottom - rc.top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        update_viewport(b);
+    /* Ausschnitte neu berechnen; das zweite Fenster zeigt genau den
+     * Touchscreen und passt seine Groesse an. */
+    if (g_npanes > 0) {
+        setup_views();
+        update_viewport(&g_pane[0]);
+        if (g_npanes > 1) pane_resize(&g_pane[1], g_wscale);
     }
 }
 
@@ -989,6 +1261,24 @@ int win_key_state(const char *name) {
     v = g_key_down[vk] != 0;
     ReleaseSRWLockShared(&g_in_srw);
     return v;
+}
+
+int win_key_held(int vk) {
+    int v;
+    if (vk < 0 || vk > 255) return 0;
+    AcquireSRWLockShared(&g_in_srw);
+    v = g_key_down[vk] != 0;
+    ReleaseSRWLockShared(&g_in_srw);
+    return v;
+}
+
+int win_key_take_any(void) {
+    int i, vk = 0;
+    for (i = 8; i < 256; i++) {
+        if (g_keys[i] && vk == 0) vk = i;
+        g_keys[i] = 0;
+    }
+    return vk;
 }
 
 int win_key_take(int vk) {

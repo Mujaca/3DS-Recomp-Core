@@ -8,6 +8,9 @@
 /* Wert aus port.ini (neben port.exe) lesen, ohne die Datei anzulegen.
  * Liefert 1, wenn [section] key = ... vorhanden ist. */
 int win_config_get(const char *section, const char *key, char *out, size_t n);
+/* Wert in port.ini setzen; Kommentare und andere Eintraege bleiben stehen,
+ * fehlende Abschnitte und Schluessel kommen dazu. 1 = geschrieben. */
+int win_config_set(const char *section, const char *key, const char *value);
 
 int win_open(int width, int height, const char *title);
 void win_set_no_activate(int on);                 /* vor win_open: ohne Fokus zeigen */
@@ -20,6 +23,21 @@ int win_debug(void);
 /* Nur Gast-fps oben links (Statuszeile 0); port.ini [debug] fps = 1 oder
  * --fps, --no-fps ueberstimmt. Mit Debug-Anzeige ist die Zeile ohnehin da. */
 void win_set_fps_overlay(int on);
+int win_fps_overlay(void);
+
+/* Anordnung der Bildschirme (port.ini [display] layout), jederzeit
+ * umschaltbar: untereinander (single), nebeneinander (side), oberer gross
+ * mit kleinem unteren daneben (large), je Bildschirm ein Fenster (split). */
+enum { WIN_LAYOUT_STACKED, WIN_LAYOUT_SIDE, WIN_LAYOUT_LARGE, WIN_LAYOUT_SPLIT, WIN_LAYOUT_N };
+int win_layout(void);
+void win_set_layout(int layout);
+int win_fullscreen(void);
+void win_set_fullscreen(int on);
+/* Clientgroesse des (ersten) Fensters; win_size_step stellt auf die
+ * naechstgroessere/-kleinere feste Stufe um, die auf den Monitor passt,
+ * und merkt sie in port.ini ([display] window_scale). */
+void win_client_size(int *w, int *h);
+void win_size_step(int dir);
 int win_pump(void);                              /* 1 = Fenster offen */
 void win_blit(const uint8_t *rgb, int w, int h);  /* RGB24 -> Fenster */
 void win_status(const char *text, int line);
@@ -63,11 +81,15 @@ static inline WinViewport win_fit_viewport(int client_w, int client_h,
  * bisher per GDI aus dem Kanvas (win_blit). Viewport, Ausschnitt und
  * Touch-Umrechnung bleiben in window.c. */
 typedef struct {
+    WinViewport vp;                    /* Zielrechteck im Clientbereich */
+    int src_x, src_y, src_w, src_h;    /* Kanvas-Ausschnitt (native Pixel) */
+} WinView;
+typedef struct {
     void *hwnd;
     int pane;
     int client_w, client_h;
-    WinViewport vp;                    /* Zielrechteck im Clientbereich */
-    int src_x, src_y, src_w, src_h;    /* Kanvas-Ausschnitt (native Pixel) */
+    const WinView *views;
+    int nviews;
     const char *const *status;         /* Statuszeilen (nur Fenster 0) */
     int nstatus;
 } WinPresentInfo;
@@ -89,12 +111,24 @@ typedef struct {
     int16_t circle_x, circle_y;      /* Rohwerte -0x9A..0x9A */
     int touch_pressed;
     int touch_x, touch_y;            /* Pixel im unteren Screen */
+    int menu;                        /* Gamepad: rechter Stick gedrueckt */
 } WinInput;
 
 void win_set_touch_rect(int x, int y, int w, int h);
 void win_input_poll(WinInput *out);
 
 int win_key_take(int vk);
+int win_key_take_any(void);          /* zuletzt gedrueckte Taste oder 0; leert alle */
+int win_key_held(int vk);
+
+/* Tastenbelegung (port.ini [keys]) fuer das Optionsmenue. */
+int win_keymap_count(void);
+const char *win_keymap_name(int slot);
+int win_keymap_vk(int slot);
+void win_keymap_set(int slot, int vk);
+void win_key_name(int vk, char *out, size_t n);
+int win_gamepad(void);
+void win_set_gamepad(int on);
 
 /* Fuer Lua-Mods (host.*, docs/MODDING.md). Lesen nur Host-Zustand.
  * win_mouse_touch: 1 = Zeiger ueber einem Spielfenster; tx/ty in Pixeln
