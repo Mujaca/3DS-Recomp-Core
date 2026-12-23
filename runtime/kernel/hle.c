@@ -4874,6 +4874,10 @@ static uint64_t g_y2r_due_us = 0;
 static char g_y2r_dump_dir[240];
 static int g_y2r_dump_count = 0;
 
+static volatile unsigned g_y2r_done = 0;   /* Zahl der Wandlungen */
+
+unsigned hle_video_count(void) { return g_y2r_done; }
+
 static void y2r_poll(void) {
     if (g_y2r_busy && guest_ns() / 1000ull >= g_y2r_due_us) {
         g_y2r_busy = 0;
@@ -5156,6 +5160,7 @@ static void y2r_command(Ipc *r, uint32_t *p) {
                 gpu_pica_guest_access(g_cur_mem + (a_dst & 0x1FFFFFFFu),
                                       g_y2r.dst.image_size, 2, "y2r_ziel");
                 conv = y2r_perform_conversion(&mem, &g_y2r);
+                g_y2r_done++;
                 if (getenv("HLE_Y2R_LOG")) {
                     /* Nur lesend: Mittelwerte der ersten 4096 Y-Bytes, der
                      * zugehoerigen U/V-Bytes und der Ausgabe (Farbdiagnose). */

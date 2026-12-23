@@ -42,16 +42,17 @@ typedef struct {
     int pos;                  /* WIN_PIP_* */
     int margin;               /* Abstand zum Rand in Pixeln des oberen Bildschirms, 0..40 */
     int opacity;              /* Deckkraft in Prozent, 20..100 */
-    int autobig;              /* 1 = gross, solange das Spiel ihn braucht (win_pip_wanted) */
+    int autobig;              /* 1 = von selbst gross oder weg (win_pip_wanted) */
 } WinPip;
 WinPip win_pip(void);
 void win_set_pip(WinPip v);   /* begrenzt, wirkt sofort, steht danach in port.ini */
 /* Im Spiel umschalten: klein, gross, aus, klein ... (nur Anordnung pip) */
 void win_pip_cycle(void);
-/* Je Host-Bild: braucht das Spiel den unteren Bildschirm gerade (Menue,
- * Auswahl)? Mit autobig ist er so lange gross. win_pip_cycle wechselt dabei nur
- * zwischen gross und klein, und das gilt bis zum naechsten Wechsel. */
-void win_pip_wanted(int on);
+/* Je Host-Bild: 1 = das Spiel braucht den unteren Bildschirm gerade (Menue,
+ * Auswahl), -1 = er zeigt nichts Brauchbares (Gespraech, Filmszene), sonst 0.
+ * Mit autobig ist er so lange gross bzw. weg. win_pip_cycle wechselt dabei nur
+ * zwischen dem und klein, und das gilt bis zum naechsten Wechsel. */
+void win_pip_wanted(int want);
 /* Solange das Optionsmenue offen ist: es braucht mehr Platz, als der untere
  * Bildschirm in den Anordnungen large und pip hat. */
 void win_set_menu_view(int on);

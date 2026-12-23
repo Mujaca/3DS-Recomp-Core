@@ -18,8 +18,9 @@ void game_port_init(void);
 int game_port_options_button(const uint8_t *mem, float *cx, float *cy);
 
 /* Vom Spiel-Port bereitgestellt, gleich danach im selben Thread gerufen:
- * 1, solange das Spiel den unteren Bildschirm braucht (Menue, Auswahl). In der
- * Anordnung pip ist er dann gross. */
+ * 1, solange das Spiel den unteren Bildschirm braucht (Menue, Auswahl), -1,
+ * solange er nichts Brauchbares zeigt (Gespraech, Filmszene), sonst 0. In der
+ * Anordnung pip ist er dann gross bzw. weg. */
 int game_port_touch_wanted(const uint8_t *mem);
 
 /* Vom Core: SVC im Namen des laufenden Gast-Threads ausfuehren (aus einem

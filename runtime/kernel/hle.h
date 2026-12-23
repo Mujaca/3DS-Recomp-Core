@@ -70,4 +70,7 @@ int hle_deterministic(void);
 int hle_det_wait_vblank(unsigned timeout_ms);
 void hle_det_release(void);
 void hle_det_quit(void);
+
+/* Zahl der bisherigen Y2R-Wandlungen; steigt nur, solange ein Film laeuft. */
+unsigned hle_video_count(void);
 #endif

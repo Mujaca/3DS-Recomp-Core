@@ -133,7 +133,7 @@ static void write_default_config(const char *path) {
           "pip_pos = top-right\n"
           "pip_margin = 6\n"
           "pip_opacity = 100\n"
-          "# 1 = in Menues des Spiels von selbst gross\n"
+          "# 1 = in Menues des Spiels von selbst gross, in Gespraechen weg\n"
           "pip_auto = 1\n"
           "# Fenstergroesse als Vielfaches der nativen Groesse, Vollbild 0/1.\n"
           "window_scale = 2\n"
@@ -1000,7 +1000,8 @@ static void setup_views(void) {
     } else if (g_layout == WIN_LAYOUT_PIP) {
         pane_add_view(&g_pane[0], 0, 0, g_w, g_h / 2, 0, 0, 1);
         const int state = !g_pip_want || !g_pip.autobig ? g_pip_state
-                        : g_pip_override ? PIP_SMALL : PIP_BIG;
+                        : g_pip_override ? PIP_SMALL
+                        : g_pip_want > 0 ? PIP_BIG : PIP_HIDDEN;
         if (state != PIP_HIDDEN || g_menu_view) {
             WinPip q = g_pip;
             double lx, ly, s;
@@ -1141,19 +1142,22 @@ void win_pip_cycle(void) {
     views_changed();
 }
 
-void win_pip_wanted(int on) {
+void win_pip_wanted(int want) {
     /* Wechsel erst, wenn er einige Bilder lang gilt: beim Auf- und Zugehen
        von Menues und beim Blaettern dazwischen soll nichts zucken. */
-    static int count;
-    on = on != 0;
-    if (on == g_pip_want) {
+    static int next, count;
+    want = (want > 0) - (want < 0);
+    if (want == g_pip_want) {
         count = 0;
-    } else if (++count >= (on ? 4 : 12)) {
-        g_pip_want = on;
-        g_pip_override = 0;
-        count = 0;
-        if (g_layout == WIN_LAYOUT_PIP) views_changed();
+        return;
     }
+    if (want != next) count = 0;
+    next = want;
+    if (++count < (want ? 4 : 12)) return;
+    count = 0;
+    g_pip_want = want;
+    g_pip_override = 0;
+    if (g_layout == WIN_LAYOUT_PIP) views_changed();
 }
 
 void win_set_menu_view(int on) {
