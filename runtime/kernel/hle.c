@@ -2772,10 +2772,16 @@ static uint32_t ipc_resp_static_buffer_addr(uint32_t *buf, int id) {
     return buf[off + 1u];
 }
 
+/* Adresse des ersten Ausgabepuffers. Translate-Parameter sind Paare aus
+   Deskriptor und Adresse (Handle-Deskriptoren: 1 + n Handles). Der Puffer
+   darf ueberall liegen, auch in .data/.bss des Spiels unter 0x08000000. */
 static uint32_t ipc_out_buffer(uint32_t *p, int normal, int translate) {
-    for (int i = 0; i < translate; i++) {
-        uint32_t w = p[normal + i];
-        if (w >= 0x08000000u && w < 0x20000000u) return w;
+    int i = 0;
+    while (i + 1 < translate) {
+        uint32_t d = p[normal + i];
+        if ((d & 0x8u) != 0u || (d & 0xFu) == 0x2u) return p[normal + i + 1];
+        if ((d & 0xFu) == 0u) i += 2 + (int)(d >> 26);   /* Handles */
+        else i += 2;
     }
     return 0;
 }
