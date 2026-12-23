@@ -341,35 +341,99 @@ static void dump_memory(int frame) {
     printf("[dump] %s\n", path);
 }
 
+static void press_key(HleHidInput *hi, const char *key, int tx, int ty, int frame) {
+    if (!strcmp(key, "menu")) g_press_menu = 1;
+    else if (!strcmp(key, "dump")) dump_memory(frame);
+    else if (!strcmp(key, "a")) hi->a = 1;
+    else if (!strcmp(key, "b")) hi->b = 1;
+    else if (!strcmp(key, "x")) hi->x = 1;
+    else if (!strcmp(key, "y")) hi->y = 1;
+    else if (!strcmp(key, "start")) hi->start = 1;
+    else if (!strcmp(key, "select")) hi->select = 1;
+    else if (!strcmp(key, "l")) hi->l = 1;
+    else if (!strcmp(key, "r")) hi->r = 1;
+    else if (!strcmp(key, "up")) hi->up = 1;
+    else if (!strcmp(key, "down")) hi->down = 1;
+    else if (!strcmp(key, "left")) hi->left = 1;
+    else if (!strcmp(key, "right")) hi->right = 1;
+    else if (!strcmp(key, "cup")) hi->circle_y = 0x9C;       /* Schiebepad */
+    else if (!strcmp(key, "cdown")) hi->circle_y = -0x9C;
+    else if (!strcmp(key, "cleft")) hi->circle_x = -0x9C;
+    else if (!strcmp(key, "cright")) hi->circle_x = 0x9C;
+    else if (!strcmp(key, "touch")) {
+        hi->touch_pressed = 1;
+        hi->touch_x = (uint16_t)(tx < 0 ? 0 : tx > 319 ? 319 : tx);
+        hi->touch_y = (uint16_t)(ty < 0 ? 0 : ty > 239 ? 239 : ty);
+    }
+}
+
 static void press_apply(HleHidInput *hi, int frame, unsigned guest) {
     g_press_menu = 0;
     for (int i = 0; i < g_press_n; i++) {
         PressEv *e = &g_press[i];
-        if (!press_ev_active(e, frame, guest)) continue;
-        if (!strcmp(e->key, "menu")) g_press_menu = 1;
-        else if (!strcmp(e->key, "dump")) dump_memory(frame);
-        else if (!strcmp(e->key, "a")) hi->a = 1;
-        else if (!strcmp(e->key, "b")) hi->b = 1;
-        else if (!strcmp(e->key, "x")) hi->x = 1;
-        else if (!strcmp(e->key, "y")) hi->y = 1;
-        else if (!strcmp(e->key, "start")) hi->start = 1;
-        else if (!strcmp(e->key, "select")) hi->select = 1;
-        else if (!strcmp(e->key, "l")) hi->l = 1;
-        else if (!strcmp(e->key, "r")) hi->r = 1;
-        else if (!strcmp(e->key, "up")) hi->up = 1;
-        else if (!strcmp(e->key, "down")) hi->down = 1;
-        else if (!strcmp(e->key, "left")) hi->left = 1;
-        else if (!strcmp(e->key, "right")) hi->right = 1;
-        else if (!strcmp(e->key, "cup")) hi->circle_y = 0x9C;       /* Schiebepad */
-        else if (!strcmp(e->key, "cdown")) hi->circle_y = -0x9C;
-        else if (!strcmp(e->key, "cleft")) hi->circle_x = -0x9C;
-        else if (!strcmp(e->key, "cright")) hi->circle_x = 0x9C;
-        else if (!strcmp(e->key, "touch")) {
-            hi->touch_pressed = 1;
-            hi->touch_x = (uint16_t)(e->tx < 0 ? 0 : e->tx > 319 ? 319 : e->tx);
-            hi->touch_y = (uint16_t)(e->ty < 0 ? 0 : e->ty > 239 ? 239 : e->ty);
+        if (press_ev_active(e, frame, guest)) press_key(hi, e->key, e->tx, e->ty, frame);
+    }
+}
+
+/* --live <datei>: Fernsteuerung fuer Tests. Die Datei wird zeilenweise
+ * abgearbeitet und darf waehrend des Laufs wachsen; sind keine Zeilen da,
+ * steht das Spiel (mit --deterministic auch die virtuelle Zeit).
+ *   <taste>[+<taste>...] <frames>   z. B. "cleft+b 30", "touch:160:100 8"
+ *   - <frames>                      nichts druecken
+ *   shot <datei.bmp>                Bild
+ *   quit */
+static const char *g_live;
+static long g_live_pos;
+static int g_live_left;
+static char g_live_keys[96];
+static char g_live_shot[96];
+
+/* 0 = beenden */
+static int live_apply(HleHidInput *hi, int frame) {
+    if (g_live == NULL) return 1;
+    g_live_shot[0] = 0;
+    while (g_live_left <= 0) {
+        char ln[160], w[96], arg[96];
+        FILE *f = fopen(g_live, "rb");
+        int n = 0, whole = 0;
+        if (f != NULL) {
+            fseek(f, g_live_pos, SEEK_SET);
+            if (fgets(ln, sizeof(ln), f) != NULL && strchr(ln, '\n') != NULL) {
+                whole = 1;
+                g_live_pos = ftell(f);
+                n = sscanf(ln, "%95s %95s", w, arg);
+            }
+            fclose(f);
+        }
+        if (!whole) {
+            if (!win_pump()) return 0;
+            Sleep(10);
+            continue;
+        }
+        if (n < 1 || w[0] == '#') continue;
+        if (!strcmp(w, "quit")) return 0;
+        g_live_left = 1;
+        g_live_keys[0] = 0;
+        if (n < 2) continue;
+        if (!strcmp(w, "shot")) {
+            snprintf(g_live_shot, sizeof(g_live_shot), "%s", arg);
+        } else {
+            g_live_left = atoi(arg);
+            if (w[0] != '-') snprintf(g_live_keys, sizeof(g_live_keys), "%s", w);
         }
     }
+    g_live_left--;
+    {
+        char t[96], *k;
+        snprintf(t, sizeof(t), "%s", g_live_keys);
+        for (k = strtok(t, "+"); k != NULL; k = strtok(NULL, "+")) {
+            int tx = 160, ty = 120;
+            char *q = strchr(k, ':');
+            if (q != NULL) { *q = 0; sscanf(q + 1, "%d:%d", &tx, &ty); }
+            press_key(hi, k, tx, ty, frame);
+        }
+    }
+    return 1;
 }
 
 /* Eingaben zuerst dem Optionsmenue anbieten; solange es sie braucht, sieht
@@ -509,6 +573,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--shot-every") == 0 && i + 1 < argc) shot_every = atoi(argv[++i]);
         else if (strcmp(argv[i], "--shot-from") == 0 && i + 1 < argc) shot_from = atoi(argv[++i]);
         else if (strcmp(argv[i], "--shot-guest") == 0) shot_guest = 1;
+        else if (strcmp(argv[i], "--live") == 0 && i + 1 < argc) g_live = argv[++i];
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames_limit = atoi(argv[++i]);
         else if (strcmp(argv[i], "--frames-guest") == 0 && i + 1 < argc) guest_limit = atoi(argv[++i]);
         else if (strcmp(argv[i], "--press") == 0 && i + 1 < argc)
@@ -707,6 +772,7 @@ int main(int argc, char **argv) {
         hi.touch_pressed = wi.touch_pressed;
         hi.touch_x = (uint16_t)wi.touch_x; hi.touch_y = (uint16_t)wi.touch_y;
         press_apply(&hi, frames, hle_gsp_guest_frames());
+        if (!live_apply(&hi, frames)) break;
         options_input(&hi, &wi, det);
         hle_hid_set_input(&hi);
 
@@ -716,7 +782,7 @@ int main(int argc, char **argv) {
                Durchlaufs (Ende per --frames/--frames-guest; der Gast-Zaehler
                steigt je Durchlauf hoechstens um eins). Sonst lassen
                ausstehende GPU-Bildschirme das Ruecklesen aus. */
-            int full = 0;
+            int full = g_live_shot[0] != 0;
             if (shot != NULL) {
                 unsigned g = hle_gsp_guest_frames();
                 if ((frames_limit >= 0 && frames + 1 >= frames_limit) ||
@@ -736,6 +802,11 @@ int main(int argc, char **argv) {
         /* GDI-Bild nur aus vollstaendig dekodierten Bildern (ausgelassene
            Bildschirme waeren schwarz; dann bleibt das letzte stehen). */
         if (g_rgb_skip == 0) win_blit(g_rgb, FB_W, FB_H);
+        if (g_live_shot[0]) {
+            save_shot(g_live_shot);
+            printf("[live] %s Frame %d\n", g_live_shot, frames);
+            fflush(stdout);
+        }
         if (shot != NULL && shot_every > 0) {
             if (shot_guest) {
                 /* Diagnose: Aufnahme an denselben Gast-Frames beider Pfade
