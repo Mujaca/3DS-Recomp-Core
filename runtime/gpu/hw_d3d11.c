@@ -267,10 +267,20 @@ typedef struct {
     int force_full;
 } HwTexSlot;
 
-#define HW_TEX_CACHE_N 32
-#define HW_TEX_CACHE_BYTES (64ull * 1024ull * 1024ull)
+/* Muss alle Texturen eines Bildes fassen, sonst dekodiert jedes Bild alles
+ * neu: eine 3D-Stadt (Fantasy Life) bindet weit ueber hundert. */
+#define HW_TEX_CACHE_N 512
+#define HW_TEX_CACHE_BYTES (384ull * 1024ull * 1024ull)
 
 static HwTexSlot g_texcache[HW_TEX_CACHE_N];
+/* Kurzschluessel gueltiger Eintraege (0 = frei), dicht gepackt: gesucht wird
+ * je Draw und Einheit. */
+static uint32_t g_texkey[HW_TEX_CACHE_N];
+static uint32_t tex_key(uint32_t offset, uint32_t fmt, uint32_t w, uint32_t h, uint32_t bytes)
+{
+    uint32_t k = (offset >> 3) * 2654435761u ^ fmt * 0x9E3779B1u ^ (w << 16 | h) ^ bytes * 31u;
+    return k ? k : 1u;
+}
 static int g_texbind[3] = { -1, -1, -1 };   /* Cache-Index je Einheit */
 static unsigned long long g_tex_cache_bytes;
 static uint32_t g_tex_clock;                /* LRU-Zeitstempel */
@@ -2230,6 +2240,7 @@ void hw_shutdown(void) {
         if (g_texcache[i].srv) { ID3D11ShaderResourceView_Release(g_texcache[i].srv); g_texcache[i].srv = NULL; }
         if (g_texcache[i].tex) { ID3D11Texture2D_Release(g_texcache[i].tex); g_texcache[i].tex = NULL; }
         memset(&g_texcache[i], 0, sizeof(g_texcache[i]));
+        g_texkey[i] = 0u;
     }
     g_tex_cache_bytes = 0;
     g_texbind[0] = g_texbind[1] = g_texbind[2] = -1;
@@ -2496,6 +2507,7 @@ static void texslot_release(HwTexSlot *s)
         g_tex_cache_bytes -= (unsigned long long)s->w * s->h * 4u;
     }
     memset(s, 0, sizeof(*s));
+    g_texkey[s - g_texcache] = 0u;
 }
 
 /* Dekodiert die Kachelzeilen [trow0, trow1) eines PICA-Texturbilds nach
@@ -2652,9 +2664,11 @@ static int texslot_upload(HwTexSlot *s, const HwDrawState *st, const HwTexture *
 /* Sucht einen gueltigen Eintrag mit exakt diesem Schluessel. */
 static int texslot_find(const HwTexture *t)
 {
+    uint32_t key = tex_key(t->offset, t->format, t->width, t->height, t->bytes);
     int i;
     for (i = 0; i < HW_TEX_CACHE_N; i++) {
         HwTexSlot *s = &g_texcache[i];
+        if (g_texkey[i] != key) continue;
         if (s->valid && s->offset == t->offset && s->fmt == t->format &&
             s->w == t->width && s->h == t->height && s->bytes == t->bytes)
             return i;
@@ -2747,6 +2761,7 @@ static void bind_textures(const HwDrawState *st)
                     continue;
                 }
                 s->valid = 1;
+                g_texkey[idx] = tex_key(t->offset, t->format, t->width, t->height, t->bytes);
                 s->hash = fnv1a(gv(st->guest_mem + t->offset), t->bytes);
                 s->list_seen = g_list_serial;
                 s->gen_seen = st->tex_generation;
