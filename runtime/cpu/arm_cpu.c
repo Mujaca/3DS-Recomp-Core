@@ -682,7 +682,23 @@ static double vfp_add_d(double x, double y) { volatile double r = x + y; return 
 /* Bei ungueltiger Operation (0/0, inf-inf, sqrt(negativ) ...) liefert die
  * VFP-Hardware/Unicorn den positiven Default-qNaN, auch ohne FPSCR.DN. C
  * erzeugt dagegen je nach Operation ein negatives NaN. */
+/* HLE_NANLOG=n: die ersten n Rechnungen melden, die aus gueltigen Zahlen ein
+ * NaN machen (0/0, inf-inf, Wurzel aus negativ): dort beginnt meist der
+ * Fehler, der spaeter Grafik verschwinden laesst. */
+static void vfp_nan_log(void) {
+    static int left = -1;
+    if (left < 0) {
+        const char *e = getenv("HLE_NANLOG");
+        left = (e && *e) ? atoi(e) : 0;
+    }
+    if (left <= 0) return;
+    left--;
+    printf("[nan] Block %08X\n", arm_last_block);
+    fflush(stdout);
+}
+
 static float vfp_invalid_nan_s(void) {
+    vfp_nan_log();
     float r;
     uint32_t b = 0x7FC00000u;
     memcpy(&r, &b, 4);

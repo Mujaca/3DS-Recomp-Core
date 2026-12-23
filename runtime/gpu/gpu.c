@@ -5067,7 +5067,7 @@ static int p_vs_shade_draw(ArmCpu *c, int indexed, uint32_t nv, uint32_t voff)
 
 static int p_draw_arrays(ArmCpu *c, int indexed)
 {
-    static int plog = -1;
+    static int plog = -1, plog_from = -1;
     static int tlog = -1;
     static unsigned draws = 0;
     static uint32_t tgt_addr = 0xFFFFFFFFu, tgt_w = 0, tgt_h = 0, tgt_fmt = 0xFFu;
@@ -5096,7 +5096,9 @@ static int p_draw_arrays(ArmCpu *c, int indexed)
         }
     }
     p_texcache_draw_start();
-    if (plog > 0 && draws < (unsigned)plog) {
+    /* HLE_PICA_FROM=n: erst ab Draw n (HLE_PICA_LOG Stueck). */
+    if (plog > 0 && plog_from < 0) { const char *e = getenv("HLE_PICA_FROM"); plog_from = (e && *e) ? atoi(e) : 0; }
+    if (plog > 0 && draws >= (unsigned)plog_from && draws < (unsigned)(plog_from + plog)) {
         uint32_t base = ((p_regs[0x200] >> 1) & 0x0FFFFFFFu) * 16u;
         printf("[pica] draw#%u nv=%u voff=%u base=%08X attr0=%08X attr1=%08X attr2=%08X "
                "idx=%d tex0=%08X fmt=%08X vs=%d fb=%08X/%ux%u cfmt=%u\n", draws, nv, voff, base,
@@ -5136,6 +5138,23 @@ static int p_draw_arrays(ArmCpu *c, int indexed)
                    g_vd_vs_us / 1000ull, g_vd_join_us / 1000ull, g_vd_jobs);
         }
 
+        if (plog > 0 && draws >= (unsigned)plog_from && draws < (unsigned)(plog_from + plog)) {
+            printf("[pica]  entry=%u map=%08X outmap=%08X %08X cull=%u depth=%08X tev0=%08X light=%u gs=%d\n",
+                   p_regs[0x2BA] & 0xFFFFu, p_regs[0x2BB], p_regs[0x050], p_regs[0x051],
+                   p_regs[0x040] & 3u, p_regs[0x107], p_regs[0x0C0], p_regs[0x08F] & 1u, g_gp.mode);
+            for (i = 0; i < 96u; i++)
+                if (g_vs.f[i][0] != g_vs.f[i][0] || g_vs.f[i][1] != g_vs.f[i][1] ||
+                    g_vs.f[i][2] != g_vs.f[i][2] || g_vs.f[i][3] != g_vs.f[i][3])
+                    printf("[pica]  NaN in c%u=(%g,%g,%g,%g)\n", i, g_vs.f[i][0], g_vs.f[i][1],
+                           g_vs.f[i][2], g_vs.f[i][3]);
+            for (i = 0; i < nv && i < 3u; i++) {
+                PicaVertex v;
+                p_out_vertex((const float (*)[4])g_vd_outs[g_vd_slot[i]], &v);
+                printf("[pica]  clip%u=(%.3f,%.3f,%.3f,%.3f) col=(%.2f,%.2f,%.2f,%.2f)\n", i,
+                       v.pos[0], v.pos[1], v.pos[2], v.pos[3],
+                       v.color[0], v.color[1], v.color[2], v.color[3]);
+            }
+        }
         for (i = 0; i < nv; i++) {
             const float (*outs)[4] = (const float (*)[4])g_vd_outs[g_vd_slot[i]];
             if (g_gp.mode >= 0) {
