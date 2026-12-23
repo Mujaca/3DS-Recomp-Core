@@ -718,28 +718,45 @@ def looks_like_entry(data, addr, thumb):
     return ins.id in (A.ARM_INS_PUSH, A.ARM_INS_STMDB) and "lr" in ins.op_str
 
 
+# Nur aus einem Zahlenwert erschlossene Einstiege (kein Aufruf im Code).
+GUESSED = ("pointer@", "datapointer@", "literal@")
+
+
 def scan(data, entries, follow_prologues=False, seed_pointers=False):
     functions = {}
     visited = {}
     queue = list(entries)
 
+    def taken(addr, thumb):
+        """Adresse schon vergeben? Zahlenlisten in rodata sehen oft wie
+        ungerade Codezeiger aus; ein so entstandener Thumb-Einstieg ohne
+        Prolog weicht einem ARM-Beleg (gerader Zeiger, bl) fuer dieselbe
+        Adresse. Sonst liefe jeder echte Aufruf in falsch gelesenen Code."""
+        old = functions.get(addr)
+        if old is None:
+            return False
+        return not (old.thumb and not thumb and addr % 4 == 0
+                    and old.source.startswith(GUESSED)
+                    and not looks_like_entry(data, addr, True)
+                    and _code_ok(data, addr, False))
+
     def drain():
         while queue:
             addr, source, thumb = queue.pop(0)
-            if addr in functions or not 0 <= addr - isa.ARM_BASE < isa.text_size(data):
+            if taken(addr, thumb) or not 0 <= addr - isa.ARM_BASE < isa.text_size(data):
                 continue
             # Zeiger-/Prolog-Seeds sind nur Kandidaten: liegt die Adresse
             # mitten in bereits dekodiertem Code und beginnt dort kein
             # Prolog, ist sie kein Funktionsanfang (falscher Seed). Direkte
             # Call-Ziele (`bl@`) bleiben dagegen autoritativ.
             weak = source.startswith("pointer@") or source == "prologue"
-            if weak and addr in visited and not looks_like_entry(data, addr, thumb):
+            if weak and addr in visited and addr not in functions and not looks_like_entry(data, addr, thumb):
                 continue
             fn = Function(addr=addr, thumb=thumb, source=source)
             functions[addr] = fn
             decode_function(data, fn, visited)
             for call, is_thumb in sorted(fn.calls):
-                if call not in functions and call >= isa.ARM_BASE:
+                if not taken(call, is_thumb) and call >= isa.ARM_BASE:
                     queue.append((call, f"bl@{addr:08X}", is_thumb))
 
     drain()
@@ -750,7 +767,7 @@ def scan(data, entries, follow_prologues=False, seed_pointers=False):
     if seed_pointers:
         extra = pointer_seeds(data)
         for e in extra:
-            if e[0] not in functions:
+            if not taken(e[0], e[2]):
                 queue.append(e)
         drain()
 
@@ -773,7 +790,7 @@ def scan(data, entries, follow_prologues=False, seed_pointers=False):
 
     if seed_pointers:
         for e in data_pointer_seeds(data):
-            if e[0] not in functions:
+            if not taken(e[0], e[2]):
                 queue.append(e)
         drain()
         # Neue Funktionen bringen neue Literale mit.

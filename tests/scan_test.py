@@ -54,6 +54,15 @@ def main():
     struct.pack_into("<II", raw, 0x1200, BASE + 0x900, BASE + 0xA00)
     fns = functions(isa.image(bytes(raw), segs))
     assert BASE + 0xA08 in fns, "Funktionszeiger aus Literal verworfen"
+    # Dieselbe Adresse einmal ungerade (Zahlenliste) und einmal gerade (vtable):
+    # ohne Thumb-Prolog gewinnt ARM, mit Thumb-Prolog bleibt es Thumb.
+    raw = bytearray(img)
+    struct.pack_into("<IIII", raw, 0xB00, 0xE92D4010, 0xE1A04000, 0xE8BD8010, 0)
+    struct.pack_into("<HHHH", raw, 0xC00, 0xB510, 0x4604, 0xBD10, 0)     # push {r4,lr}; mov; pop
+    struct.pack_into("<IIII", raw, 0x1200, BASE + 0xB01, BASE + 0xC01, BASE + 0xB00, BASE + 0xC00)
+    fns = functions(isa.image(bytes(raw), segs))
+    assert not fns[BASE + 0xB00].thumb, "ARM-Funktion als Thumb gelesen"
+    assert fns[BASE + 0xC00].thumb, "Thumb-Funktion als ARM gelesen"
     img, ctors = build(3)
     assert not any(BASE + a in functions(img) for a in ctors), "kurze Folge darf nicht zaehlen"
     assert scan.constructor_seeds(bytes(img)) == [], "ohne Segmente keine Tabellensuche"
