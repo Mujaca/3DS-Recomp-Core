@@ -25,6 +25,10 @@ static uint32_t g_hle_gsp_handle;
 uint32_t g_hle_gsp_export;
 /* Interrupt-Event, das der Client bei RegisterInterruptRelayQueue uebergibt. */
 static uint32_t g_gsp_irq_handle;
+/* GSP-Shared-Memory: Handle-Slot aus RegisterInterruptRelayQueue und die
+ * Gastadresse aus MapMemoryBlock (bis dahin der Wert von SDK 4.2). */
+static int g_gsp_shmem_slot = 0;
+static uint32_t g_gsp_shmem_base = 0x10002000u;
 static uint32_t g_apt_param_ev = 0;
 /* Azahar AppletManager haelt lock(), notification_event und parameter_event
  * als Mitglieder: GetLockHandle/Initialize liefern bei jedem Aufruf dieselben
@@ -4192,12 +4196,12 @@ static void dsp_command(Ipc *r, uint32_t *p) {
 /* ---------- GSP-Interrupts und GX-Kommandos ----------
  * Layout nach 3dbrew "GSP Shared Memory" und Azahar (gsp_gpu.cpp,
  * gsp_command.h, gsp_interrupt.h). Das GSP-Shared-Memory wird vom Spiel
- * per svcMapMemoryBlock auf 0x10002000 gemappt (Groesse 0x1000):
+ * per svcMapMemoryBlock gemappt (Groesse 0x1000). Die Adresse waehlt das SDK
+ * des Spiels (gesehen: 0x10002000 bei SDK 4.2, 0x10000000 bei SDK 5.2):
  *   +0x000 + tid*0x40  InterruptRelayQueue (max. 4 Threads)
  *   +0x200 + tid*0x80  FrameBufferUpdate je Screen (0x40 pro Screen)
  *   +0x800 + tid*0x200 CommandBuffer (Header + 15 Kommandos)
  * Interrupt-IDs: PSC0=0, PSC1=1, PDC0=2, PDC1=3, PPF=4, P3D=5, DMA=6. */
-#define GSP_SHMEM_BASE      0x10002000u
 #define GSP_RELAY_SLOTS     0x34
 #define GSP_RELAY_PDC_LIMIT 0x20
 
@@ -4244,7 +4248,7 @@ static void gsp_signal_interrupt(int id) {
     Handle *evh;
 
     if (!g_gsp_registered || c == NULL) return;
-    base = (GSP_SHMEM_BASE + (uint32_t)tid * 0x40u) & 0x1FFFFFFFu;
+    base = (g_gsp_shmem_base + (uint32_t)tid * 0x40u) & 0x1FFFFFFFu;
     if (base + 0x40u > c->mem_size) return;
     q = c->mem + base;
 
@@ -4298,7 +4302,7 @@ static void gsp_vblank_fb_update(ArmCpu *c, int tid) {
     if (c == NULL) return;
     gsp_fb_init();
     for (screen = 0; screen < 2; screen++) {
-        uint32_t base = (GSP_SHMEM_BASE + 0x200u +
+        uint32_t base = (g_gsp_shmem_base + 0x200u +
                          (uint32_t)(2 * tid + screen) * 0x40u) & 0x1FFFFFFFu;
         uint32_t info, idx, active = 0, left = 0, right = 0, st = 0, fmt = 0, shown = 0;
         uint8_t *fbu;
@@ -4457,7 +4461,7 @@ static void gx_exec(const GxOp *op) {
 static int gsp_process_cmdqueue(ArmCpu *c) {
     int qops = 0;
     int tid = g_gsp_right_thread >= 0 ? g_gsp_right_thread : g_gsp_thread_id;
-    uint32_t base = (GSP_SHMEM_BASE + 0x800u + (uint32_t)tid * 0x200u) & 0x1FFFFFFFu;
+    uint32_t base = (g_gsp_shmem_base + 0x800u + (uint32_t)tid * 0x200u) & 0x1FFFFFFFu;
     uint32_t guard;
 
     if (c == NULL || base + 0x200u > c->mem_size) return 0;
@@ -4792,12 +4796,13 @@ static void gsp_command(Ipc *r, uint32_t *p) {
             g_gsp_irq_handle = ev;
             g_gsp_thread_id = 0;
             /* Azahar setzt die RelayQueue des Threads zurueck. */
-            relay_off = (GSP_SHMEM_BASE + (uint32_t)g_gsp_thread_id * 0x40u) & 0x1FFFFFFFu;
+            relay_off = (g_gsp_shmem_base + (uint32_t)g_gsp_thread_id * 0x40u) & 0x1FFFFFFFu;
             if (g_cpu != NULL && relay_off + 0x40u <= g_cpu->mem_size)
                 memset(g_cpu->mem + relay_off, 0, 0x40);
             g_gsp_registered = 1;
 
             uint32_t shm = (uint32_t)alloc_handle(SVC_OTHER, "gsp-shmem");
+            g_gsp_shmem_slot = (int)shm;
             /* Azahar: MakeBuilder(2,2); Push(FirstInitialization/ResultSuccess),
                Push(thread_id), PushCopyObjects(shared_memory).
                ResultFirstInitialization = GX-Modul(10), Desc 519 -> 0x00002A07. */
@@ -6461,6 +6466,8 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
             if (g_hid.initialized &&
                 canonical_slot(h) == canonical_slot(g_hid.shmem))
                 hid_map_guest(addr);
+            if (g_gsp_shmem_slot > 0 && canonical_slot(h) == g_gsp_shmem_slot && addr != 0)
+                g_gsp_shmem_base = addr;
             if (getenv("HLE_MAP_LOG"))
                 printf("[map] MapMemoryBlock h=%u addr=%08X perm=%08X/%08X\n",
                        h, addr, c->r[2], c->r[3]);
