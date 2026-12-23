@@ -39,6 +39,13 @@ def main():
     assert all(BASE + a in fns and fns[BASE + a].blocks for a in ctors), "Konstruktor nicht gefunden"
     assert BASE + 0x1100 not in fns, "Daten als Code gelesen"
     assert max(fns) < BASE + 0x1000, "Funktion ausserhalb des Textsegments"
+    # vtable-Einstieg mitten in dekodiertem Code (this-Korrektur laeuft hinein)
+    raw = bytearray(img)
+    struct.pack_into("<IIII", raw, 0x800, 0xE2800004, 0xE1A00000, 0xE3A00000, BX_LR)
+    struct.pack_into("<II", raw, 0x1200, BASE + 0x800, BASE + 0x808)
+    segs = {"text": {"addr": BASE, "size": 0x1000}, "rodata": {"addr": BASE + 0x1000, "size": 0x1000}}
+    fns = functions(isa.image(bytes(raw), segs))
+    assert BASE + 0x800 in fns and BASE + 0x808 in fns, "vtable-Einstieg verworfen"
     img, ctors = build(3)
     assert not any(BASE + a in functions(img) for a in ctors), "kurze Folge darf nicht zaehlen"
     assert scan.constructor_seeds(bytes(img)) == [], "ohne Segmente keine Tabellensuche"

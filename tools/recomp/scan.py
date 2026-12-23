@@ -623,6 +623,26 @@ def pointer_seeds(data, limit=40000):
     return out
 
 
+def data_pointer_seeds(data):
+    """Codezeiger aus rodata/data (Objekttabellen) ohne Pruefung auf Prolog.
+
+    scan() verwirft Zeiger, die in bereits dekodierten Code zeigen. Einstiege
+    einer vtable liegen aber oft dort: hinter einem `this`-Korrektur-Stub, der
+    in die Funktion hineinlaeuft, oder hinter einem als Code gelesenen Literal.
+    Ein ueberzaehliger Einstieg wird nie gerufen; ein fehlender bricht den
+    Aufruf ab. Deshalb zuletzt alle aufnehmen, damit kein falscher Kandidat
+    einen echten verdraengt.
+    """
+    if getattr(data, "rodata", None) is None:
+        return []
+    out = []
+    for addr, source, thumb in pointer_seeds(data, limit=1 << 30):
+        off = int(source.split("@")[1], 16) - isa.ARM_BASE
+        if off >= isa.text_size(data) and (thumb or addr % 4 == 0):
+            out.append((addr, "data" + source, thumb))
+    return out
+
+
 def constructor_seeds(data, min_run=8):
     """C++-Konstruktortabelle (__cpp_initialize__aeabi_) als Funktionskandidaten.
 
@@ -716,6 +736,12 @@ def scan(data, entries, follow_prologues=False, seed_pointers=False):
         for addr in seeds:
             if addr not in functions and addr not in visited:
                 queue.append((addr, "prologue", False))
+        drain()
+
+    if seed_pointers:
+        for e in data_pointer_seeds(data):
+            if e[0] not in functions:
+                queue.append(e)
         drain()
 
     return ScanResult(functions=functions, visited=visited)
