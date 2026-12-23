@@ -512,6 +512,7 @@ enum ServiceId {
     SVC_DLP,
     SVC_SSL,
     SVC_HTTP,
+    SVC_NIM,
     SVC_OTHER,
     SVC_FILE,
     SVC_ERRF,        /* Port "err:f" (svcConnectToPort, kein srv-Dienst) */
@@ -628,7 +629,7 @@ static const char *SERVICE_NAMES[] = {
     "APT:U", "cfg:u", "ptm:u", "dsp::DSP", "y2r:u", "ndsp:", "soc:U",
     "ir:USER", "mic:u", "cam:u", "ac:u", "boss:U", "cecd:u", "news:u",
     "ndm:u", "nwm::UDS", "frd:u", "am:u", "ldr:ro", "mvd:std", "nfc:u",
-    "pxi:dev", "dlp:FKCL", "ssl:C", "http:C", "?", "file", "err:f",
+    "pxi:dev", "dlp:FKCL", "ssl:C", "http:C", "nim:aoc", "?", "file", "err:f",
 };
 
 static int service_from_name(const char *name) {
@@ -658,6 +659,8 @@ static int service_from_name(const char *name) {
     if (strcmp(name, "nwm::UDS") == 0) return SVC_NWM;
     if (strcmp(name, "frd:u") == 0) return SVC_FRD;
     if (strcmp(name, "am:u") == 0) return SVC_AM;
+    if (strcmp(name, "am:app") == 0) return SVC_AM;     /* DLC-Teil desselben Moduls */
+    if (strcmp(name, "nim:aoc") == 0) return SVC_NIM;   /* DLC-Kauf/-Download */
     if (strcmp(name, "ldr:ro") == 0) return SVC_LDR_RO;
     if (strcmp(name, "mvd:std") == 0) return SVC_MVD;
     if (strcmp(name, "nfc:u") == 0) return SVC_NFC;
@@ -727,6 +730,25 @@ static int canonical_slot(uint32_t h) {
     if (!g_handles[h].used) return -1;
     if (g_handles[h].alias != 0) return g_handles[h].alias;
     return (int)h;
+}
+
+/* Thread hinter einem Handle: 0 = Hauptthread, i + 1 = g_threads[i], -1 = kein
+ * Thread. Loest Duplikate auf; 0xFFFF8000 meint den Aufrufer. Der Pseudo-Slot
+ * (g_pseudo_thread) steht als Ziel eines Duplikats immer fuer den Hauptthread,
+ * weil DuplicateHandle bei anderen Threads deren eigenen Slot nimmt. */
+static int thread_index(ArmCpu *c, uint32_t handle) {
+    int canon;
+    if (handle == 0xFFFF8000u) {
+        for (int i = 0; i < 32; i++)
+            if (g_threads[i].used && g_threads[i].cpu == c) return i + 1;
+        return 0;
+    }
+    canon = canonical_slot(handle);
+    if (canon <= 0) return -1;
+    if ((uint32_t)canon == g_pseudo_thread) return 0;
+    for (int i = 0; i < 32; i++)
+        if (g_threads[i].used && canonical_slot(g_threads[i].handle) == canon) return i + 1;
+    return -1;
 }
 
 /* Gibt einen Handle-Slot frei. Das Objekt (Datei, Event-Zustand, Mutex ...)
@@ -6251,59 +6273,38 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
                 ExitThread(0);
             }
             return 0;
-        case 0x0B: { /* GetThreadPriority(out*, handle) */
-            uint32_t out = c->r[0], handle = c->r[1];
-            if (handle == 0xFFFF8000u) {
-                if (out) write_u32(c, out, (uint32_t)g_main_prio);
-                c->r[1] = (uint32_t)g_main_prio;   /* SVC-ABI: Output in r1 */
-                return 0;
-            }
-            for (int i = 0; i < 32; i++) {
-                if (g_threads[i].used && g_threads[i].handle == handle) {
-                    if (out) write_u32(c, out, (uint32_t)g_threads[i].prio);
-                    c->r[1] = (uint32_t)g_threads[i].prio;
-                    return 0;
-                }
-            }
-            return RESULT_INVALID_HANDLE;
+        case 0x0B: { /* GetThreadPriority(out*, handle); SVC-ABI: Output in r1 */
+            uint32_t out = c->r[0];
+            int t = thread_index(c, c->r[1]);
+            uint32_t prio;
+            if (t < 0) return RESULT_INVALID_HANDLE;
+            prio = (uint32_t)(t == 0 ? g_main_prio : g_threads[t - 1].prio);
+            if (out) write_u32(c, out, prio);
+            c->r[1] = prio;
+            return 0;
         }
         case 0x0C: { /* SetThreadPriority(handle, prio) -> Result */
-            Handle *hh;
+            int t;
             if (c->r[1] > KS_PRIO_LOWEST) return RESULT_OUT_OF_RANGE;
             /* Azahar: ResourceLimit Priority der Kategorie Application = 0x18;
                hoeher (kleinerer Wert) darf eine App nicht setzen. */
             if (c->r[1] < KS_PRIO_APP_MAX) return RESULT_NOT_AUTHORIZED;
-            if (c->r[0] == 0xFFFF8000u) {
-                g_main_prio = (int)c->r[1];
-                if (g_sched[0].used) g_sched[0].prio = g_main_prio;
-                return 0;
-            }
-            hh = get_handle(c->r[0]);
-            if (hh == NULL || hh->kind != HK_THREAD) return RESULT_INVALID_HANDLE;
-            for (int i = 0; i < 32; i++) {
-                if (g_threads[i].used && g_threads[i].handle == c->r[0]) {
-                    g_threads[i].prio = (int)c->r[1];
-                    if (g_sched[i + 1].used) g_sched[i + 1].prio = (int)c->r[1];
-                    break;
-                }
-            }
+            t = thread_index(c, c->r[0]);
+            if (t < 0) return RESULT_INVALID_HANDLE;
+            if (t == 0) g_main_prio = (int)c->r[1];
+            else g_threads[t - 1].prio = (int)c->r[1];
+            if (g_sched[t].used) g_sched[t].prio = (int)c->r[1];
             return 0;
         }
         case 0x0F: { /* GetThreadIdealProcessor(out*, handle) */
-            uint32_t out = c->r[0], handle = c->r[1];
-            if (handle == 0xFFFF8000u) {
-                if (out) write_u32(c, out, (uint32_t)g_main_proc);
-                c->r[1] = (uint32_t)g_main_proc;
-                return 0;
-            }
-            for (int i = 0; i < 32; i++) {
-                if (g_threads[i].used && g_threads[i].handle == handle) {
-                    if (out) write_u32(c, out, (uint32_t)g_threads[i].proc_id);
-                    c->r[1] = (uint32_t)g_threads[i].proc_id;
-                    return 0;
-                }
-            }
-            return RESULT_INVALID_HANDLE;
+            uint32_t out = c->r[0];
+            int t = thread_index(c, c->r[1]);
+            uint32_t proc;
+            if (t < 0) return RESULT_INVALID_HANDLE;
+            proc = (uint32_t)(t == 0 ? g_main_proc : g_threads[t - 1].proc_id);
+            if (out) write_u32(c, out, proc);
+            c->r[1] = proc;
+            return 0;
         }
         case 0x11: /* GetCurrentProcessorNumber -> r0 = Core (0 App, 1 Sys) */
             return (uint32_t)cur_proc(c);
@@ -6633,8 +6634,12 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
             return 0;
         }
         case 0x27: { /* DuplicateHandle(out, handleO) */
-            Handle *h = get_handle(c->r[1]);
-            int canon = canonical_slot(c->r[1]);
+            /* Der Pseudo-Handle meint den aufrufenden Thread; das Duplikat muss
+               auch in anderen Threads auf ihn zeigen. */
+            int self = c->r[1] == 0xFFFF8000u ? thread_index(c, c->r[1]) : 0;
+            uint32_t src = self > 0 ? g_threads[self - 1].handle : c->r[1];
+            Handle *h = get_handle(src);
+            int canon = canonical_slot(src);
             if (h == NULL || canon <= 0) return RESULT_INVALID_HANDLE;
             {
                 /* Azahar kernel/handle_table.cpp Duplicate: neuer Handle-Slot
@@ -6729,24 +6734,10 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
             if (c->r[0]) write_u32(c, c->r[0], 0x20);
             c->r[1] = 0x20;
             return 0;
-        case 0x37: { /* GetThreadId: Handle in r1, Thread-Id als Output in r1
-                        (SVC-ABI; der SDK-Stub 0x283354 speichert r1). */
-            uint32_t handle = c->r[1];
-            uint32_t tid;
-            if (handle == 0xFFFF8000u) {
-                tid = 0x100u + cur_tid(c);      /* aktueller Thread */
-            } else {
-                int found = 0;
-                tid = 0;
-                for (int i = 0; i < 32; i++)
-                    if (g_threads[i].used && g_threads[i].handle == handle) {
-                        tid = 0x100u + (uint32_t)g_threads[i].id;
-                        found = 1;
-                        break;
-                    }
-                if (!found) return RESULT_INVALID_HANDLE;
-            }
-            c->r[1] = tid;
+        case 0x37: { /* GetThreadId: Handle in r1, Thread-Id als Output in r1 */
+            int t = thread_index(c, c->r[1]);
+            if (t < 0) return RESULT_INVALID_HANDLE;
+            c->r[1] = 0x100u + (t == 0 ? cur_tid(g_main_cpu) : (uint32_t)g_threads[t - 1].id);
             return 0;
         }
         case 0x38: { /* GetResourceLimit(out, process) */
