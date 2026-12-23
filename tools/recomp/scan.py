@@ -643,6 +643,39 @@ def data_pointer_seeds(data):
     return out
 
 
+def code_literal_seeds(data, functions):
+    """Funktionszeiger, die der Code selbst per `ldr rN, [pc, #imm]` laedt.
+
+    So uebergibt der Compiler z. B. Konstruktoren an __aeabi_vec_ctor. Wie bei
+    data_pointer_seeds duerfen sie in schon dekodiertem Code liegen: Literale
+    vor der Funktion werden oft als Code gelesen und reissen sie mit.
+    """
+    seen = {}
+    for fn in functions.values():
+        for blk in fn.blocks:
+            for ins in blk.insns:
+                if ins.id != A.ARM_INS_LDR or len(ins.operands) != 2:
+                    continue
+                d, m = ins.operands
+                if (d.type != A.ARM_OP_REG or d.reg == A.ARM_REG_PC
+                        or m.type != A.ARM_OP_MEM or m.mem.base != A.ARM_REG_PC
+                        or m.mem.index != 0):
+                    continue
+                pc = (ins.address + 4) & ~3 if fn.thumb else ins.address + 8
+                off = pc + m.mem.disp - isa.ARM_BASE
+                if off < 0 or off + 4 > isa.text_size(data):
+                    continue
+                v = int.from_bytes(data[off:off + 4], "little")
+                addr, thumb = v & ~1, bool(v & 1)
+                if addr in functions or addr in seen or (not thumb and addr % 4):
+                    continue
+                if not 0 <= addr - isa.ARM_BASE < isa.text_size(data):
+                    continue
+                if _code_ok(data, addr, thumb):
+                    seen[addr] = (addr, "literal@%06X" % (off + isa.ARM_BASE), thumb)
+    return [seen[k] for k in sorted(seen)]
+
+
 def constructor_seeds(data, min_run=8):
     """C++-Konstruktortabelle (__cpp_initialize__aeabi_) als Funktionskandidaten.
 
@@ -743,5 +776,15 @@ def scan(data, entries, follow_prologues=False, seed_pointers=False):
             if e[0] not in functions:
                 queue.append(e)
         drain()
+        # Neue Funktionen bringen neue Literale mit.
+        while True:
+            more = code_literal_seeds(data, functions)
+            if not more:
+                break
+            queue.extend(more)
+            before = len(functions)
+            drain()
+            if len(functions) == before:
+                break
 
     return ScanResult(functions=functions, visited=visited)

@@ -46,6 +46,14 @@ def main():
     segs = {"text": {"addr": BASE, "size": 0x1000}, "rodata": {"addr": BASE + 0x1000, "size": 0x1000}}
     fns = functions(isa.image(bytes(raw), segs))
     assert BASE + 0x800 in fns and BASE + 0x808 in fns, "vtable-Einstieg verworfen"
+    # Funktionszeiger aus einem Literal: das Ziel liegt in Code, der ab einem
+    # falschen Einstieg davor dekodiert wurde, und hat keinen Prolog.
+    raw = bytearray(img)
+    struct.pack_into("<IIII", raw, 0x900, 0xE59F1000, BX_LR, BASE + 0xA08, 0)  # ldr r1,[pc]
+    struct.pack_into("<IIII", raw, 0xA00, 0xE1A00000, 0xE1A00000, 0xE3E01000, BX_LR)
+    struct.pack_into("<II", raw, 0x1200, BASE + 0x900, BASE + 0xA00)
+    fns = functions(isa.image(bytes(raw), segs))
+    assert BASE + 0xA08 in fns, "Funktionszeiger aus Literal verworfen"
     img, ctors = build(3)
     assert not any(BASE + a in functions(img) for a in ctors), "kurze Folge darf nicht zaehlen"
     assert scan.constructor_seeds(bytes(img)) == [], "ohne Segmente keine Tabellensuche"
