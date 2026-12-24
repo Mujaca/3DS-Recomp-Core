@@ -5361,6 +5361,22 @@ static void generic_command(Ipc *r, int service) {
     put_result(r);
 }
 
+/* Lokaler Funk ist noch nicht umgesetzt. InitializeWithVersion (0x1B) mit
+ * Erfolg, aber ohne Ereignis-Handle, endet im Spiel in ThrowFatalError; "Funk
+ * ist ausgeschaltet" ist ein Fehler, den Spiele kennen und selbst melden. */
+#define UDS_WIRELESS_OFF 0xC8611001u
+
+static void nwm_command(Ipc *r) {
+    if (r->cmd == 0x001Bu) {
+        printf("[nwm] InitializeWithVersion: kein Funk (%08X)\n", UDS_WIRELESS_OFF);
+        fflush(stdout);
+        ipc_begin(r, r->cmd, 1, 0);
+        ipc_put(r, UDS_WIRELESS_OFF);
+        return;
+    }
+    generic_command(r, SVC_NWM);
+}
+
 static void dispatch_ipc(uint32_t handle) {
     Handle *h = get_handle(handle);
     ArmCpu *c = g_cpu;
@@ -5485,6 +5501,9 @@ static void dispatch_ipc(uint32_t handle) {
             break;
         case SVC_AC:
             ac_command(&r, params);
+            break;
+        case SVC_NWM:
+            nwm_command(&r);
             break;
         case SVC_GSP_GPU:
             gsp_command(&r, params);
