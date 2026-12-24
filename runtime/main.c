@@ -363,7 +363,10 @@ static void press_key(HleHidInput *hi, const char *key, int tx, int ty, int fram
     else if (!strcmp(key, "cdown")) hi->circle_y = -0x9C;
     else if (!strcmp(key, "cleft")) hi->circle_x = -0x9C;
     else if (!strcmp(key, "cright")) hi->circle_x = 0x9C;
-    else if (!strcmp(key, "touch")) {
+    else if (!strcmp(key, "pad")) {                          /* -156..156, oben positiv */
+        hi->circle_x = (int16_t)(tx < -0x9C ? -0x9C : tx > 0x9C ? 0x9C : tx);
+        hi->circle_y = (int16_t)(ty < -0x9C ? -0x9C : ty > 0x9C ? 0x9C : ty);
+    } else if (!strcmp(key, "touch")) {
         hi->touch_pressed = 1;
         hi->touch_x = (uint16_t)(tx < 0 ? 0 : tx > 319 ? 319 : tx);
         hi->touch_y = (uint16_t)(ty < 0 ? 0 : ty > 239 ? 239 : ty);
@@ -381,15 +384,45 @@ static void press_apply(HleHidInput *hi, int frame, unsigned guest) {
 /* --live <datei>: Fernsteuerung fuer Tests. Die Datei wird zeilenweise
  * abgearbeitet und darf waehrend des Laufs wachsen; sind keine Zeilen da,
  * steht das Spiel (mit --deterministic auch die virtuelle Zeit).
- *   <taste>[+<taste>...] <frames>   z. B. "cleft+b 30", "touch:160:100 8"
+ *   <taste>[+<taste>...] <frames>   z. B. "cleft+b 30", "touch:160:100 8",
+ *                                   "pad:110:-110 6" (Schiebepad)
  *   - <frames>                      nichts druecken
  *   shot <datei.bmp>                Bild
- *   quit */
+ *   state [was]                     Spielzustand als JSON-Zeile (game_port_state)
+ *   quit
+ * Antworten auf "state" und "shot" stehen in <datei>.out, je eine Zeile. */
 static const char *g_live;
 static long g_live_pos;
 static int g_live_left;
 static char g_live_keys[96];
 static char g_live_shot[96];
+
+static void live_reply(const char *text) {
+    char p[300];
+    FILE *f;
+    snprintf(p, sizeof(p), "%s.out", g_live);
+    f = fopen(p, "ab");
+    if (f == NULL) return;
+    fputs(text, f);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static void live_state(int frame, const char *what) {
+    static char b[262144];
+    int n = snprintf(b, sizeof(b), "{\"frame\":%d", frame);
+#ifdef GAME_PORT
+    b[n] = ',';
+    {
+        int k = game_port_state(g_mem, what, b + n + 1, (int)sizeof(b) - n - 3);
+        if (k > 0) n += k + 1;
+    }
+#endif
+    (void)what;
+    b[n] = '}';
+    b[n + 1] = 0;
+    live_reply(b);
+}
 
 /* 0 = beenden */
 static int live_apply(HleHidInput *hi, int frame) {
@@ -410,11 +443,15 @@ static int live_apply(HleHidInput *hi, int frame) {
         }
         if (!whole) {
             if (!win_pump()) return 0;
-            Sleep(10);
+            Sleep(2);
             continue;
         }
         if (n < 1 || w[0] == '#') continue;
         if (!strcmp(w, "quit")) return 0;
+        if (!strcmp(w, "state")) {
+            live_state(frame, n > 1 ? arg : "");
+            continue;
+        }
         g_live_left = 1;
         g_live_keys[0] = 0;
         if (n < 2) continue;
@@ -832,6 +869,7 @@ int main(int argc, char **argv) {
         if (g_live_shot[0]) {
             save_shot(g_live_shot);
             printf("[live] %s Frame %d\n", g_live_shot, frames);
+            live_reply(g_live_shot);
             fflush(stdout);
         }
         if (shot != NULL && shot_every > 0) {
