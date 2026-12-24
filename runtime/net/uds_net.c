@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "uds_net.h"
+#include "relay.h"
 
 #define MAGIC 0x31534455u            /* "UDS1" */
 #define BEACON_MS 100
@@ -68,6 +69,7 @@ struct UdsNet {
     volatile LONG stop;
     SOCKET sock;
     int port_base, port;
+    Relay *relay;                    /* NULL oder abgeschaltet: 127.0.0.1 */
 
     int state;
     int status_event;
@@ -167,6 +169,16 @@ static struct sockaddr_in port_addr(int port) {
     return a;
 }
 
+/* Teilnehmer hinter dem Server: Adresse 0.0.0.0, "Port" = Platz + 1. Echte
+ * Ports liegen weit darueber, find_peer kommt also mit dem Port aus. */
+static struct sockaddr_in slot_addr(int slot) {
+    struct sockaddr_in a = port_addr(slot + 1);
+    a.sin_addr.s_addr = 0;
+    return a;
+}
+
+static int online(UdsNet *u) { return u->relay != NULL && relay_active(u->relay); }
+
 static Head make_head(UdsNet *u, uint16_t type) {
     Head h;
     memset(&h, 0, sizeof(h));
@@ -180,6 +192,11 @@ static Head make_head(UdsNet *u, uint16_t type) {
 static void send_packet(UdsNet *u, const struct sockaddr_in *to, const Head *h,
                         const void *body, uint32_t size) {
     uint8_t b[sizeof(Head) + sizeof(UdsBeacon) + UDS_MAX_DATA];
+    if (to->sin_addr.s_addr == 0) {
+        if (u->relay != NULL)
+            relay_send(u->relay, ntohs(to->sin_port) - 1, h, sizeof(*h), body, size);
+        return;
+    }
     memcpy(b, h, sizeof(*h));
     if (size) memcpy(b + sizeof(*h), body, size);
     sendto(u->sock, (const char *)b, (int)(sizeof(*h) + size), 0,
@@ -187,6 +204,10 @@ static void send_packet(UdsNet *u, const struct sockaddr_in *to, const Head *h,
 }
 
 static void send_all(UdsNet *u, const Head *h, const void *body, uint32_t size) {
+    if (online(u)) {
+        relay_send(u->relay, RELAY_ALL, h, sizeof(*h), body, size);
+        return;
+    }
     for (int i = 0; i < UDS_PORTS; i++) {
         struct sockaddr_in a = port_addr(u->port_base + i);
         if (u->port_base + i != u->port) send_packet(u, &a, h, body, size);
@@ -451,6 +472,15 @@ static void tick(UdsNet *u) {
     }
 }
 
+/* Laeuft im Empfangs-Thread des Relays. */
+static void from_relay(void *ctx, int slot, const uint8_t *data, uint32_t size) {
+    UdsNet *u = ctx;
+    struct sockaddr_in from = slot_addr(slot);
+    EnterCriticalSection(&u->cs);
+    if (online(u)) on_packet(u, data, size, &from);
+    LeaveCriticalSection(&u->cs);
+}
+
 static DWORD WINAPI net_thread(LPVOID arg) {
     UdsNet *u = arg;
     uint8_t buf[4096];
@@ -465,7 +495,7 @@ static DWORD WINAPI net_thread(LPVOID arg) {
             int n = recvfrom(u->sock, (char *)buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
             if (n > 0) {
                 EnterCriticalSection(&u->cs);
-                on_packet(u, buf, (uint32_t)n, &from);
+                if (!online(u)) on_packet(u, buf, (uint32_t)n, &from);
                 LeaveCriticalSection(&u->cs);
             }
         }
@@ -516,9 +546,20 @@ UdsNet *uds_open(int port_base, const uint8_t *node) {
     return u;
 }
 
+void uds_set_relay(UdsNet *u, Relay *relay) {
+    Relay *old;
+    uds_leave(u);
+    EnterCriticalSection(&u->cs);
+    old = u->relay;
+    u->relay = relay;
+    LeaveCriticalSection(&u->cs);
+    if (old != NULL && old != relay) relay_receiver(old, NULL, NULL);
+    if (relay != NULL) relay_receiver(relay, from_relay, u);
+}
+
 void uds_close(UdsNet *u) {
     if (u == NULL) return;
-    uds_leave(u);
+    uds_set_relay(u, NULL);
     InterlockedExchange(&u->stop, 1);
     WaitForSingleObject(u->thread, INFINITE);
     CloseHandle(u->thread);
@@ -540,6 +581,11 @@ void uds_host(UdsNet *u, const uint8_t *net, const void *pass, uint32_t pass_len
     if (u->cur.net[0x3F] > UDS_APPDATA_MAX) u->cur.net[0x3F] = 0;
     memcpy(u->cur.net, "\x40\xF4\x07\x00\x00", 5);  /* MAC; letztes Byte je Instanz */
     u->cur.net[5] = (uint8_t)(u->port - u->port_base + 1);
+    if (online(u)) {                 /* Platz im Raum: auch ueber PCs hinweg eindeutig */
+        int slot;
+        relay_state(u->relay, &slot, NULL);
+        u->cur.net[5] = (uint8_t)(0x81 + slot);
+    }
     if (u->cur.net[6] == 0) u->cur.net[6] = 11;
     u->cur.net[8] = 1;
     id = next_random(u);

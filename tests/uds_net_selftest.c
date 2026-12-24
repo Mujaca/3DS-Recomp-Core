@@ -1,4 +1,5 @@
-/* Selbsttest fuer runtime/net/uds_net.c, siehe uds_net_test.py. */
+/* Selbsttest fuer runtime/net/uds_net.c, siehe uds_net_test.py. Mit einer
+ * Serveradresse als Argument laeuft dasselbe ueber net/relay.c. */
 #include <winsock2.h>
 #include <windows.h>
 
@@ -6,6 +7,7 @@
 #include <string.h>
 
 #include "uds_net.h"
+#include "relay.h"
 
 static int bad, checks;
 #define CHECK(x) do { checks++; if (!(x)) { bad++; printf("FEHLER Zeile %d: %s\n", __LINE__, #x); } } while (0)
@@ -16,11 +18,23 @@ static int bad, checks;
 #define COMM 0x00112233u
 
 static int base;
+static const char *g_url;
+static char g_room[17];
+static Relay *g_relays[8];
+static int g_relay_n;
 
 static UdsNet *open_as(const char *name) {
     uint8_t n[UDS_NODE_SIZE] = {0};
     n[0] = (uint8_t)name[0];
     for (int i = 0; name[i]; i++) n[8 + i * 2] = (uint8_t)name[i];
+    if (g_url != NULL) {
+        Relay *r = g_relays[g_relay_n++] = relay_new();
+        UdsNet *u = uds_open(base, n);
+        relay_set(r, g_url, "selbsttest", g_room);
+        SOON(relay_state(r, NULL, NULL) == RELAY_ONLINE);
+        if (u != NULL) uds_set_relay(u, r);
+        return u;
+    }
     return uds_open(base, n);
 }
 
@@ -77,7 +91,50 @@ static void garbage(void) {
     closesocket(s);
 }
 
-int main(void) {
+/* Beliebige Pakete eines Fremden im selben Raum */
+static void relay_garbage(void) {
+    Relay *r = relay_new();
+    uint8_t b[RELAY_MAX_DATA];
+    uint32_t x = 999;
+    relay_set(r, g_url, "selbsttest", g_room);
+    SOON(relay_state(r, NULL, NULL) == RELAY_ONLINE);
+    for (int i = 0; i < 1500; i++) {
+        int len;
+        for (int k = 0; k < (int)sizeof(b); k++) { x = x * 1103515245u + 12345u; b[k] = (uint8_t)(x >> 16); }
+        len = 1 + (int)(x >> 8) % (int)sizeof(b);
+        if (i & 1) { memcpy(b, "UDS1", 4); b[4] = (uint8_t)(1 + i / 2 % 9); b[5] = 0; }
+        if (i % 4 == 3) len = 32 + (int)sizeof(UdsBeacon);
+        relay_send(r, RELAY_ALL, b, (uint32_t)len, NULL, 0);
+        if (i % 8 == 0) Sleep(10);
+    }
+    relay_free(r);
+}
+
+static void relay_states(void) {
+    Relay *r = relay_new();
+    int members;
+    CHECK(relay_state(r, NULL, NULL) == RELAY_OFF && !relay_active(r));
+    relay_set(r, "http://x", "selbsttest", g_room);
+    SOON(relay_state(r, NULL, NULL) == RELAY_BAD_ADDRESS);
+    relay_set(r, "127.0.0.1:99999", "selbsttest", g_room);
+    SOON(relay_state(r, NULL, NULL) == RELAY_BAD_ADDRESS);
+    relay_set(r, g_url, "selbsttest", "abc");
+    SOON(relay_state(r, NULL, NULL) == RELAY_REFUSED_NAME);
+    relay_set(r, g_url, "selbsttest", "a b!c");
+    SOON(relay_state(r, NULL, NULL) == RELAY_REFUSED_NAME);
+    relay_set(r, g_url, "selbsttest", "ALLEIN");
+    SOON(relay_state(r, NULL, &members) == RELAY_ONLINE && members == 1);
+    relay_set(r, "127.0.0.1:1", "selbsttest", g_room);
+    for (int i = 0; i < 100 && relay_state(r, NULL, NULL) != RELAY_NO_SERVER; i++) Sleep(50);
+    CHECK(relay_state(r, NULL, NULL) == RELAY_NO_SERVER && relay_active(r));
+    relay_set(r, NULL, NULL, NULL);
+    CHECK(relay_state(r, NULL, NULL) == RELAY_OFF);
+    for (int i = 0; i < 20; i++) relay_set(r, i & 1 ? g_url : NULL, "selbsttest", "WECHSEL");
+    SOON(relay_state(r, NULL, NULL) == RELAY_ONLINE);
+    relay_free(r);
+}
+
+int main(int argc, char **argv) {
     uint8_t net[UDS_NET_SIZE], node[UDS_NODE_SIZE], entry[UDS_ENTRY_MAX];
     UdsBeacon found[4];
     UdsNet *h, *a, *b, *w;
@@ -86,6 +143,11 @@ int main(void) {
     int more;
     base = 40000 + (int)(GetCurrentProcessId() % 2000) * 8;
 
+    if (argc > 1) {
+        g_url = argv[1];
+        snprintf(g_room, sizeof(g_room), "T%lu", (unsigned long)GetCurrentProcessId() + 100000);
+        relay_states();
+    }
     h = open_as("Host"); a = open_as("Anna"); b = open_as("Bert"); w = open_as("Watch");
     CHECK(h && a && b && w);
     if (!(h && a && b && w)) return 1;
@@ -191,6 +253,7 @@ int main(void) {
         CHECK(got == 3000 && order);
     }
 
+    if (g_url != NULL) relay_garbage();
     garbage();
     CHECK(st(h, 0, 4) == UDS_IS_HOST && st(h, 0x2C, 1) == 3 && st(a, 0, 4) == UDS_IS_CLIENT);
     CHECK(uds_send(a, 1, 1, "noch da", 7));
@@ -219,6 +282,7 @@ int main(void) {
     CHECK(uds_connect(a, net, "geheim", 7, 0, 200) == 0);
 
     uds_close(a); uds_close(b); uds_close(w);
+    for (int i = 0; i < g_relay_n; i++) relay_free(g_relays[i]);
     printf("%d Pruefungen, %d Fehler\n", checks, bad);
     return bad != 0;
 }

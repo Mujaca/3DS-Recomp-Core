@@ -13,6 +13,8 @@ static int g_w = 400, g_h = 240;
 static char g_status[10][192];
 static int g_status_lines = 0;
 static int g_keys[256];
+static wchar_t g_text[256];             /* WM_CHAR, nur Fenster-Thread */
+static unsigned g_text_in, g_text_out;
 /* Tastatur-/Mauszustand fuer HID. Der WndProc-Hostthread schreibt, der
  * Port-Hauptthread liest; SRWLOCK schuetzt die Momentaufnahme. */
 static SRWLOCK g_in_srw = SRWLOCK_INIT;
@@ -173,6 +175,13 @@ static void write_default_config(const char *path) {
           "# 1 = Konsolenfenster mit der Ausgabe zeigen (auch --console /\n"
           "# --no-console). Die Ausgabe steht immer auch in logs/port-*.log.\n"
           "console = 0\n"
+          "\n"
+          "[online]\n"
+          "# Mehrspieler ueber einen Vermittlungsserver (1 = an). Alle mit demselben\n"
+          "# Raumcode sind im Spiel unter \"Local wireless\" in Reichweite.\n"
+          "enabled = 0\n"
+          "room =\n"
+          "server =\n"
           "\n"
           "[mods]\n"
           "# Mods aus mods/<name>/ laden (docs/MODDING.md), 1 = an.\n"
@@ -896,6 +905,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SIZE:
             update_viewport(p);
             return 0;
+        case WM_CHAR:
+            if (g_text_in - g_text_out < 256) g_text[g_text_in++ % 256] = (wchar_t)wp;
+            return 0;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             if (wp == VK_F11) {
@@ -1475,6 +1487,10 @@ int win_key_held(int vk) {
     ReleaseSRWLockShared(&g_in_srw);
     return v;
 }
+
+int win_text_take(void) { return g_text_in == g_text_out ? 0 : g_text[g_text_out++ % 256]; }
+
+void win_text_clear(void) { g_text_out = g_text_in; }
 
 int win_key_take_any(void) {
     int i, vk = 0;

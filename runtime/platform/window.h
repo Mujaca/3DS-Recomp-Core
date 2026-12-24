@@ -168,6 +168,10 @@ void win_input_poll(WinInput *out);
 int win_key_take(int vk);
 int win_key_take_any(void);          /* zuletzt gedrueckte Taste oder 0; leert alle */
 int win_key_held(int vk);
+/* Getippte Zeichen fuer Eingabefelder (auch Enter 13, Esc 27, Ruecktaste 8,
+ * Strg+V 22), 0 = keins mehr. Vor einer Eingabe mit win_text_clear leeren. */
+int win_text_take(void);
+void win_text_clear(void);
 
 /* Tastenbelegung (port.ini [keys]) fuer das Optionsmenue. */
 int win_keymap_count(void);

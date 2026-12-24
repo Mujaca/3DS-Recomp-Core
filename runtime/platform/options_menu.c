@@ -5,6 +5,7 @@
 #include "hw_d3d11.h"
 #include "hw_present.h"
 #include "host_output.h"
+#include "online.h"
 
 #include <windows.h>
 #include <stdio.h>
@@ -14,15 +15,17 @@ typedef struct { const wchar_t *de, *en; } Txt;
 static int g_de;
 static const wchar_t *tr(const Txt *t) { return g_de ? t->de : t->en; }
 
-enum { TAB_VIEW, TAB_TOUCH, TAB_GAME, TAB_KEYS, TAB_N };
+enum { TAB_VIEW, TAB_TOUCH, TAB_GAME, TAB_ONLINE, TAB_KEYS, TAB_N };
 static const Txt k_tabs[TAB_N] = {
-    { L"Anzeige", L"Display" }, { L"Touch", L"Touch" }, { L"Spiel", L"Game" }, { L"Tasten", L"Controls" },
+    { L"Anzeige", L"Display" }, { L"Touch", L"Touch" }, { L"Spiel", L"Game" },
+    { L"Online", L"Online" }, { L"Tasten", L"Controls" },
 };
 
 enum {
     R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FPS,
     R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
-    R_VOLUME, R_LANG, R_PAD, R_PLAYER, R_N
+    R_VOLUME, R_LANG, R_PAD, R_PLAYER,
+    R_ONLINE, R_ROOM, R_NEWROOM, R_SERVER, R_STATE, R_N
 };
 static const struct { int tab; Txt name, help; } k_rows[R_N] = {
     { TAB_VIEW, { L"Fenstergr\u00f6\u00dfe", L"Window size" },
@@ -57,10 +60,22 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"Immer = auch, wenn das Fenster hinten liegt", L"Always = even while in the background" } },
     { TAB_GAME, { L"Weiterer Spieler", L"Another player" },
       { L"Neues Fenster mit eigenem Spielstand", L"New window with its own save data" } },
+    { TAB_ONLINE, { L"Local wireless", L"Local wireless" },
+      { L"Mit wem \"Local wireless\" im Spiel verbindet", L"Who \"Local wireless\" in the game reaches" } },
+    { TAB_ONLINE, { L"Raumcode", L"Room code" },
+      { L"A: eintippen. Alle brauchen denselben Code", L"A: type it. Everyone needs the same code" } },
+    { TAB_ONLINE, { L"Neuer Raumcode", L"New room code" },
+      { L"Zuf\u00e4llig; liegt dann in der Zwischenablage", L"Random; also copied to the clipboard" } },
+    { TAB_ONLINE, { L"Server", L"Server" },
+      { L"A: eintippen, Strg+V f\u00fcgt ein", L"A: type it, Ctrl+V pastes" } },
+    { TAB_ONLINE, { L"Verbindung", L"Connection" },
+      { L"Erst verbinden, dann im Spiel zum Schalter", L"Connect first, then visit the clerk" } },
 };
 
 static const Txt k_on = { L"An", L"On" }, k_off = { L"Aus", L"Off" };
 static const Txt k_always = { L"Immer", L"Always" }, k_start = { L"Starten", L"Start" };
+static const Txt k_net[2] = { { L"Dieser PC", L"This PC" }, { L"Online", L"Online" } };
+static const Txt k_create = { L"Erzeugen", L"Create" };
 static const Txt k_sharp = { L"Scharf", L"Sharp" };
 static const Txt k_layouts[WIN_LAYOUT_N] = {
     { L"\u00dcbereinander", L"Stacked" },
@@ -89,15 +104,18 @@ static const struct { int id; const char *ini; const wchar_t *name; } k_lang[] =
 #define ROWS_VISIBLE 6
 #define TAB_Y 27.0f
 #define TAB_H 20.0f
-#define TAB_W 71.0f
+#define TAB_W 56.0f
 #define VAL_X 170.0f                    /* Wertefeld bis zum rechten Rand */
 #define FOOT_Y 220.0f
 
 static int g_open, g_tab, g_sel, g_top, g_capture;
+/* Eingabefeld fuer eine Zeile (R_ROOM, R_SERVER), sonst -1 */
+static int g_edit = -1, g_edit_bad;
+static char g_edit_text[RELAY_URL_MAX];
 static int g_lang = 1;
 static int g_block;                     /* nach dem Schliessen: bis alles losgelassen ist */
 static unsigned g_serial;
-static char g_state_key[512];
+static char g_state_key[1024];
 static OptInput g_prev;
 static int g_rep;                       /* Bilder, die eine Richtung schon gehalten wird */
 static int g_btn;               /* OPT_BTN_* */
@@ -153,6 +171,7 @@ static int row_enabled(int id)
     if (id == R_RES) return hwp_active();
     if (id == R_FILTER) return hwp_active() && hw_scale() > 1;
     if (id == R_SIZE) return !win_fullscreen();
+    if (id == R_STATE) return 0;
     if (id >= R_PIP_SIZE && id <= R_PIP_AUTO) return win_layout() == WIN_LAYOUT_PIP;
     return 1;
 }
@@ -163,6 +182,24 @@ static int lang_index(void)
     for (i = 0; i < N_LANG; i++)
         if (k_lang[i].id == g_lang) return i;
     return 0;
+}
+
+static void online_state(wchar_t *out, size_t n)
+{
+    static const Txt names[] = {
+        { L"Aus", L"Off" }, { L"Verbinde \u2026", L"Connecting \u2026" }, { L"", L"" },
+        { L"Kein Server", L"No server" }, { L"Adresse falsch", L"Bad address" },
+        { L"Alte Version", L"Old version" }, { L"Raum voll", L"Room full" },
+        { L"Code ung\u00fcltig", L"Invalid code" }, { L"Ausgelastet", L"Server busy" },
+    };
+    int members = 0;
+    RelayState s = online_relay() != NULL ? relay_state(online_relay(), NULL, &members) : RELAY_OFF;
+    if (s == RELAY_ONLINE)
+        swprintf(out, n, members == 1 ? (g_de ? L"Allein im Raum" : L"Alone in room")
+                                      : (g_de ? L"%d im Raum" : L"%d in room"), members);
+    else if (s == RELAY_OFF && online_enabled() && !online_server()[0])
+        swprintf(out, n, L"%ls", g_de ? L"Server fehlt" : L"No server set");
+    else swprintf(out, n, L"%ls", tr(&names[s]));
 }
 
 static void row_value(int id, wchar_t *out, size_t n)
@@ -200,6 +237,16 @@ static void row_value(int id, wchar_t *out, size_t n)
             swprintf(out, n, L"%ls", tr(win_gamepad() == 2 ? &k_always : win_gamepad() ? &k_on : &k_off));
             break;
         case R_PLAYER: swprintf(out, n, L"%ls", tr(&k_start)); break;
+        case R_ONLINE: swprintf(out, n, L"%ls", tr(&k_net[online_enabled()])); break;
+        case R_ROOM: swprintf(out, n, L"%hs", online_room()[0] ? online_room() : "-"); break;
+        case R_NEWROOM: swprintf(out, n, L"%ls", tr(&k_create)); break;
+        case R_SERVER: {
+            const char *s = online_server(), *p = strstr(s, "://");
+            if (p != NULL) s = p + 3;
+            swprintf(out, n, strlen(s) > 15 ? L"%.14hs\u2026" : L"%hs", s[0] ? s : "-");
+            break;
+        }
+        case R_STATE: online_state(out, n); break;
         default: out[0] = 0; break;
     }
 }
@@ -214,6 +261,75 @@ static void set_layout(int layout)
 static int is_slider(int id)
 {
     return id == R_VOLUME || id == R_PIP_SIZE || id == R_PIP_MARGIN || id == R_PIP_ALPHA;
+}
+
+static void start_edit(int id)
+{
+    win_text_clear();
+    snprintf(g_edit_text, sizeof(g_edit_text), "%s", id == R_ROOM ? online_room() : online_server());
+    g_edit = id;
+    g_edit_bad = 0;
+}
+
+static void copy_text(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    HGLOBAL h;
+    if (!OpenClipboard(NULL)) return;
+    EmptyClipboard();
+    h = GlobalAlloc(GMEM_MOVEABLE, n);
+    if (h != NULL) {
+        void *p = GlobalLock(h);
+        if (p != NULL) memcpy(p, s, n);
+        GlobalUnlock(h);
+        if (p == NULL || SetClipboardData(CF_TEXT, h) == NULL) GlobalFree(h);
+    }
+    CloseClipboard();
+}
+
+static void edit_put(int c)
+{
+    size_t n = strlen(g_edit_text), max = g_edit == R_ROOM ? RELAY_ROOM_MAX : RELAY_URL_MAX - 1;
+    if (c <= ' ' || c > 126 || n >= max) return;
+    if (g_edit == R_ROOM && c >= 'a' && c <= 'z') c -= 32;
+    g_edit_text[n] = (char)c;
+    g_edit_text[n + 1] = 0;
+}
+
+static void paste(void)
+{
+    HANDLE h;
+    if (!OpenClipboard(NULL)) return;
+    h = GetClipboardData(CF_TEXT);
+    if (h != NULL) {
+        const char *p = GlobalLock(h);
+        size_t size = GlobalSize(h);
+        if (p != NULL) {
+            g_edit_text[0] = 0;
+            for (size_t i = 0; i < size && p[i]; i++) edit_put((unsigned char)p[i]);
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+}
+
+static void edit_frame(void)
+{
+    int c;
+    while (g_edit >= 0 && (c = win_text_take()) != 0) {
+        size_t n = strlen(g_edit_text);
+        if (c == 27) g_edit = -1;
+        else if (c == 8) { if (n > 0) g_edit_text[n - 1] = 0; }
+        else if (c == 22) paste();
+        else if (c == 13) {
+            int ok = g_edit == R_ROOM ? online_set_room(g_edit_text) : online_set_server(g_edit_text);
+            if (ok) g_edit = -1;
+            g_edit_bad = !ok;
+            continue;
+        } else edit_put(c);
+        g_edit_bad = 0;
+    }
+    win_key_take_any();                 /* nicht als Taste weiterreichen */
 }
 
 /* Dasselbe Programm noch einmal, ohne Startoptionen: main.c gibt ihm die
@@ -306,6 +422,17 @@ static void row_step(int id, int dir)
         case R_PLAYER:
             if (dir > 0) start_player();
             break;
+        case R_ONLINE: online_set_enabled(!online_enabled()); break;
+        case R_ROOM:
+        case R_SERVER:
+            if (dir > 0) start_edit(id);
+            break;
+        case R_NEWROOM:
+            if (dir > 0) {
+                online_new_room();
+                copy_text(online_room());
+            }
+            break;
         default: break;
     }
 }
@@ -328,6 +455,7 @@ static void close_menu(void)
 {
     g_open = 0;
     g_capture = 0;
+    g_edit = -1;
     g_block = 1;
     win_set_menu_view(0);
 }
@@ -383,6 +511,10 @@ int opt_frame(const OptInput *in)
     }
     if (g_capture) {
         capture_frame();
+        return 1;
+    }
+    if (g_edit >= 0) {
+        edit_frame();
         return 1;
     }
     if ((in->menu && !p.menu) || (in->b && !p.b)) {
@@ -544,7 +676,14 @@ static void paint(void)
         mp_box(311, ROW_Y, 5, 150, 2.5f, C_BROWN, 0.4f);
         mp_box(311, ROW_Y + (150.0f - h) * g_top / (n - ROWS_VISIBLE), 5, h, 2.5f, C_GOLD, 1.0f);
     }
-    if (g_tab != TAB_KEYS && row_id(g_sel) == R_PIP) {
+    if (g_edit >= 0) {
+        /* Lange Adressen: das Ende zeigen, dort wird getippt. */
+        size_t len = strlen(g_edit_text), from = len > 34 ? len - 34 : 0;
+        if (g_edit_bad) swprintf(help, 96, L"%ls", g_edit == R_ROOM
+                ? (g_de ? L"4 bis 16 Buchstaben und Ziffern" : L"4 to 16 letters and digits")
+                : (g_de ? L"Adresse ung\u00fcltig" : L"Invalid address"));
+        else swprintf(help, 96, L"\u203a %hs_", g_edit_text + from);
+    } else if (g_tab != TAB_KEYS && row_id(g_sel) == R_PIP) {
         static const Txt h = { L"Im Spiel umschalten (klein, gro\u00df, aus): %hs",
                                L"Switch in game (small, big, off): %hs" };
         char kn[16] = "-";
@@ -585,6 +724,13 @@ const uint8_t *opt_image(unsigned *serial)
         snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d %d %d %d %d %d", w, h,
                  win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter(),
                  win_fps_overlay(), host_audio_volume(), g_lang, win_gamepad());
+        if (g_tab == TAB_ONLINE) {
+            int members = 0, s = online_relay() != NULL ? (int)relay_state(online_relay(), NULL, &members) : 0;
+            n = (int)strlen(key);
+            snprintf(key + n, sizeof(key) - (size_t)n, "|%d %d %d %d %d %s %s %s", online_enabled(), s,
+                     members, g_edit, g_edit_bad, online_room(), online_server(),
+                     g_edit >= 0 ? g_edit_text : "");
+        }
     }
     if (strcmp(key, g_state_key) != 0) {
         memcpy(g_state_key, key, sizeof(key));

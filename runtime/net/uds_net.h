@@ -2,7 +2,9 @@
  *
  * Ersetzt das WLAN der Konsole durch UDP auf 127.0.0.1: jede Instanz belegt
  * den ersten freien von UDS_PORTS Ports, "senden an alle" geht an alle
- * anderen. Nichts verlaesst den Rechner. Ein eigener Thread empfaengt und
+ * anderen. Nichts verlaesst den Rechner. Mit einem eingeschalteten Relay
+ * (uds_set_relay) gehen dieselben Pakete stattdessen an den Raum auf dem
+ * Vermittlungsserver, und nur dorthin. Ein eigener Thread empfaengt und
  * beantwortet Verbindungswuensche, auch waehrend der Gast laedt oder steht.
  *
  * Kein Gastwissen: hle.c (nwm::UDS) uebersetzt IPC <-> dieses Modul.
@@ -30,7 +32,10 @@ typedef struct {
     uint8_t nodes[UDS_MAX_NODES][UDS_NODE_SIZE];   /* Platz i = Id i+1 */
 } UdsBeacon;
 
+struct Relay;
 UdsNet *uds_open(int port_base, const uint8_t *node);   /* NULL: kein Port frei */
+/* Das Relay muss laenger leben als u; ob es an ist, darf jederzeit wechseln. */
+void uds_set_relay(UdsNet *u, struct Relay *relay);
 void uds_close(UdsNet *u);
 
 void uds_host(UdsNet *u, const uint8_t *net, const void *pass, uint32_t pass_len);

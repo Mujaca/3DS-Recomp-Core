@@ -20,6 +20,7 @@
 #include "hid_ring.h"
 #include "y2r.h"
 #include "uds_net.h"
+#include "online.h"
 
 static uint32_t g_hle_gsp_handle;
 /* Von generiertem Code (gen_boot.c) lesbarer gsp-Handle. */
@@ -5457,6 +5458,7 @@ static void uds_poll(void) {
  * warten muessen. */
 static void uds_bye(void) {
     if (g_uds != NULL) uds_leave(g_uds);
+    if (online_relay() != NULL) relay_flush(online_relay());
 }
 
 static void uds_unbind_event(int k) {
@@ -5516,6 +5518,7 @@ static void nwm_command(Ipc *r) {
             uds_result(r, UDS_WIRELESS_OFF);
             return;
         }
+        uds_set_relay(g_uds, online_relay());
         g_uds_status_ev = new_event_handle("uds-status", 0);
         ipc_begin(r, cmd, 1, 2);
         put_result(r);

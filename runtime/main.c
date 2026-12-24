@@ -38,6 +38,7 @@
 #include "lua_host.h"
 #include "press_spec.h"
 #include "options_menu.h"
+#include "online.h"
 #include "game_port.h"
 #include "menu_paint.h"
 #include "host_output.h"
@@ -759,6 +760,7 @@ int main(int argc, char **argv) {
         int lang = choose_language(det);
         hle_set_language(lang);
         opt_init(lang);
+        online_init(GAME_TITLE, det);
         printf("[port] Sprache: %d\n", lang);
     }
     hle_init(&g_cpu, romfs);
