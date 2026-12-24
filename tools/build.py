@@ -33,9 +33,9 @@ SOURCES = [
     "gpu/gpu.c", "gpu/hw_d3d11.c", "gpu/hw_present.c", "gpu/imgc.c",
     "audio/audio_codec.c", "audio/dsp_hle.c", "audio/host_output.c",
     "platform/window.c", "platform/options_menu.c", "platform/menu_paint.c",
-    "platform/logtee.c", "workarounds.c",
+    "platform/logtee.c", "net/uds_net.c", "workarounds.c",
 ]
-INCLUDES = ["", "cpu", "kernel", "gpu", "audio", "platform", "modding"]
+INCLUDES = ["", "cpu", "kernel", "gpu", "audio", "platform", "modding", "net"]
 
 # Lua 5.4.7 (third_party/README.md): nur Kern + Sandbox-Bibliotheken.
 LUA_DIR = os.path.join(ROOT, "third_party", "lua")
@@ -48,7 +48,7 @@ LUA_SOURCES = [
 ]
 # Feste String-Hash-Saat: Mods laufen in jedem Start gleich.
 LUA_DEFINES = ["-Dluai_makeseed(L)=0x4C756121u"]
-LIBS = ["-luser32", "-lgdi32", "-lwinmm", "-Wl,--subsystem,windows"]
+LIBS = ["-luser32", "-lgdi32", "-lwinmm", "-lws2_32", "-Wl,--subsystem,windows"]
 
 CHUNK_SPAN = 0x28000      # Gast-Adressbereich je C-Datei
 FN_RE = re.compile(r"^void fn_([0-9A-F]{8})\(ArmCpu \*c\) \{", re.M)

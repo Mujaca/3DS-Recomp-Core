@@ -19,6 +19,7 @@
 #include "host_output.h"
 #include "hid_ring.h"
 #include "y2r.h"
+#include "uds_net.h"
 
 static uint32_t g_hle_gsp_handle;
 /* Von generiertem Code (gen_boot.c) lesbarer gsp-Handle. */
@@ -49,6 +50,7 @@ void arm_call_guest_pub(ArmCpu *c, uint32_t addr);   /* gen_boot.c */
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include <time.h>
 #include <direct.h>
 
 #include "kernel_sched.h"
@@ -3055,6 +3057,44 @@ void hle_set_language(int id) {
     if (id >= 1 && id <= 5) g_language = (uint8_t)id;
 }
 
+/* Kennung der Konsole, je Spielstand-Ordner in console_id.bin: zwei Spiele im
+ * lokalen Funk muessen sich unterscheiden. Beim ersten Bedarf gewuerfelt;
+ * reproduzierbare Laeufe legen nichts an und nehmen einen festen Wert. */
+static const uint8_t *console_id(void) {
+    static uint8_t id[8];
+    static int ready = 0;
+    char path[440];
+    FILE *f;
+    if (ready) return id;
+    ready = 1;
+    snprintf(path, sizeof(path), "%s/console_id.bin", g_savedir);
+    f = fopen(path, "rb");
+    if (f != NULL) {
+        size_t n = fread(id, 1, sizeof(id), f);
+        fclose(f);
+        if (n == sizeof(id)) return id;
+    }
+    memcpy(id, "\1\0\0\0\1\0\0\0", 8);
+    if (g_det) return id;
+    {
+        LARGE_INTEGER q;
+        uint64_t x;
+        QueryPerformanceCounter(&q);
+        x = ((uint64_t)time(NULL) << 32) ^ (uint64_t)q.QuadPart ^ GetCurrentProcessId();
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        x ^= x >> 31;
+        memcpy(id, &x, 8);
+        id[7] &= 0x7F;
+    }
+    f = fopen(path, "wb");
+    if (f != NULL) {
+        fwrite(id, 1, sizeof(id), f);
+        fclose(f);
+    }
+    return id;
+}
+
 static int cfg_write_block(uint32_t block, uint8_t *dst, uint32_t size) {
     memset(dst, 0, size);
     switch (block) {
@@ -3079,9 +3119,9 @@ static int cfg_write_block(uint32_t block, uint8_t *dst, uint32_t size) {
             if (size >= 1) dst[0] = 1;
             break;
         case 0x00090000:  /* ConsoleUniqueID1 */
-        case 0x00090001: { /* ConsoleUniqueID2: fester, deterministischer Wert */
-            static const uint8_t id[8] = {1, 0, 0, 0, 1, 0, 0, 0};
-            uint32_t n = (size < sizeof(id)) ? size : (uint32_t)sizeof(id);
+        case 0x00090001: { /* ConsoleUniqueID2 */
+            const uint8_t *id = console_id();
+            uint32_t n = (size < 8u) ? size : 8u;
             memcpy(dst, id, n);
             break;
         }
@@ -5361,20 +5401,247 @@ static void generic_command(Ipc *r, int service) {
     put_result(r);
 }
 
-/* Lokaler Funk ist noch nicht umgesetzt. InitializeWithVersion (0x1B) mit
- * Erfolg, aber ohne Ereignis-Handle, endet im Spiel in ThrowFatalError; "Funk
- * ist ausgeschaltet" ist ein Fehler, den Spiele kennen und selbst melden. */
-#define UDS_WIRELESS_OFF 0xC8611001u
+/* ---- nwm::UDS: lokaler Funk (Layouts nach 3dbrew "NWMUDS") --------------- *
+ * Uebersetzt nur IPC; Netz, Teilnehmer und Pakete stehen in net/uds_net.c.  */
+#define UDS_WIRELESS_OFF   0xC8611001u
+#define UDS_BAD_NODE       0xC86113F0u   /* auch: Senden ohne Verbindung */
+#define UDS_TOO_BIG        0xE10113E9u
+#define UDS_BAD_ARG        0xE10113EAu
+#define UDS_CONNECT_MS     1500u
+
+static UdsNet *g_uds = NULL;
+static uint32_t g_uds_status_ev = 0;
+static struct { uint32_t id, ev; } g_uds_binds[UDS_MAX_BINDS];
+
+static uint8_t *uds_guest(uint32_t addr, uint32_t size) {
+    uint32_t a = addr & 0x1FFFFFFFu;
+    if (addr == 0 || a > g_cpu->mem_size || size > g_cpu->mem_size - a) return NULL;
+    return g_cur_mem + a;
+}
+
+/* Ereignisse des Funks zustellen; nur der Stabhalter ruft das auf. */
+static void uds_poll(void) {
+    uint32_t ids[UDS_MAX_BINDS];
+    int n;
+    Handle *h;
+    if (g_uds == NULL) return;
+    if (uds_events(g_uds, ids, &n) && (h = get_handle(g_uds_status_ev)) != NULL) hs_signal(h);
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < UDS_MAX_BINDS; k++)
+            if (g_uds_binds[k].id == ids[i] && (h = get_handle(g_uds_binds[k].ev)) != NULL)
+                hs_signal(h);
+}
+
+static void uds_unbind_event(int k) {
+    close_handle_slot(g_uds_binds[k].ev);
+    g_uds_binds[k].id = g_uds_binds[k].ev = 0;
+}
+
+static void uds_finalize(void) {
+    if (g_uds == NULL) return;
+    uds_close(g_uds);
+    g_uds = NULL;
+    close_handle_slot(g_uds_status_ev);
+    g_uds_status_ev = 0;
+    for (int k = 0; k < UDS_MAX_BINDS; k++)
+        if (g_uds_binds[k].id != 0) uds_unbind_event(k);
+}
+
+/* Netze in Reichweite als BeaconDataReply; zu kleine Puffer kuerzen die Liste. */
+static uint32_t uds_scan_reply(uint32_t max, const uint32_t *scan, uint32_t comm,
+                               uint8_t id8, uint8_t *out) {
+    static UdsBeacon found[UDS_PORTS];
+    static uint8_t entry[UDS_ENTRY_MAX];
+    uint32_t head[3] = {max, 12, 0};
+    int n = uds_scan(g_uds, comm, id8, (const uint8_t *)(scan + 2), found, UDS_PORTS);
+    for (int i = 0; i < n; i++) {
+        uint32_t size = uds_entry(&found[i], entry);
+        if (head[1] + size > max) break;
+        memcpy(out + head[1], entry, size);
+        head[1] += size;
+        head[2]++;
+    }
+    memcpy(out, head, sizeof(head));
+    return head[2];
+}
+
+static void uds_result(Ipc *r, uint32_t result) {
+    ipc_begin(r, r->cmd, 1, 0);
+    ipc_put(r, result);
+}
 
 static void nwm_command(Ipc *r) {
-    if (r->cmd == 0x001Bu) {
-        printf("[nwm] InitializeWithVersion: kein Funk (%08X)\n", UDS_WIRELESS_OFF);
-        fflush(stdout);
-        ipc_begin(r, r->cmd, 1, 0);
-        ipc_put(r, UDS_WIRELESS_OFF);
+    uint32_t p[20] = {0};
+    int np = r->normal + r->translate;
+    uint32_t cmd = r->cmd;
+    /* Die Antwort ueberschreibt denselben Puffer: Parameter zuerst sichern. */
+    memcpy(p, r->buf + 1, 4u * (size_t)(np < 20 ? np : 20));
+    if (g_log || (cmd != 0x14 && cmd != 0x17 && cmd != 0x0F && cmd != 0x0B && cmd != 0x22))
+        printf("[nwm] cmd=0x%04X %08X %08X %08X %08X\n", cmd, p[0], p[1], p[2], p[3]);
+
+    if (cmd == 0x001Bu) {        /* InitializeWithVersion */
+        uds_finalize();
+        g_uds = uds_open(UDS_PORT_BASE, (const uint8_t *)&p[1]);
+        if (g_uds == NULL) {
+            printf("[nwm] kein Funk: kein freier Port\n");
+            uds_result(r, UDS_WIRELESS_OFF);
+            return;
+        }
+        g_uds_status_ev = new_event_handle("uds-status", 0);
+        ipc_begin(r, cmd, 1, 2);
+        put_result(r);
+        ipc_put_handle_copy(r, g_uds_status_ev);
         return;
     }
-    generic_command(r, SVC_NWM);
+    if (g_uds == NULL) {
+        /* Finalize ohne Initialize ist harmlos, alles andere braucht Funk. */
+        uds_result(r, cmd == 0x0003 ? 0 : UDS_WIRELESS_OFF);
+        return;
+    }
+    switch (cmd) {
+    case 0x0003: uds_finalize(); uds_result(r, 0); break;
+    case 0x0005: uds_eject(g_uds, (uint16_t)p[0]); uds_result(r, 0); break;
+    case 0x0006: uds_eject_spectators(g_uds); uds_result(r, 0); break;
+    case 0x0007: uds_attributes(g_uds, (uint16_t)p[0], (p[1] & 0xFFu) != 0); uds_result(r, 0); break;
+    case 0x0008:                 /* DestroyNetwork */
+    case 0x000A: uds_leave(g_uds); uds_result(r, 0); break;     /* DisconnectNetwork */
+    case 0x000B: {               /* GetConnectionStatus */
+        uint32_t s[UDS_STATUS_SIZE / 4];
+        uds_status(g_uds, (uint8_t *)s);
+        ipc_begin(r, cmd, 13, 0);
+        put_result(r);
+        for (int i = 0; i < 12; i++) ipc_put(r, s[i]);
+        break;
+    }
+    case 0x000D: {               /* GetNodeInformation */
+        uint32_t s[UDS_NODE_SIZE / 4] = {0};
+        int ok = uds_node(g_uds, (uint16_t)p[0], (uint8_t *)s);
+        ipc_begin(r, cmd, 11, 0);
+        ipc_put(r, ok ? 0 : UDS_BAD_NODE);
+        for (int i = 0; i < 10; i++) ipc_put(r, s[i]);
+        break;
+    }
+    case 0x000F:                 /* StartScan */
+    case 0x0022: {               /* ScanOnConnection */
+        uint8_t *out = uds_guest(cmd == 0x000F ? p[19] : p[17], p[0]);
+        static uint32_t last = ~0u;
+        uint32_t n;
+        Handle *h = cmd == 0x000F ? get_handle(p[17]) : NULL;
+        if (out == NULL || p[0] < 12) { uds_result(r, UDS_TOO_BIG); break; }
+        n = uds_scan_reply(p[0], &p[1], p[14], (uint8_t)p[15], out);
+        if (n != last) printf("[nwm] Suche %08X/%02X: %u Netze\n", p[14], p[15] & 0xFFu, n);
+        last = n;
+        if (h != NULL) hs_signal(h);
+        uds_result(r, 0);
+        break;
+    }
+    case 0x0010: {               /* SetApplicationData */
+        uint8_t *in = uds_guest(p[2], p[0]);
+        if (in == NULL || p[0] > UDS_APPDATA_MAX) { uds_result(r, UDS_TOO_BIG); break; }
+        uds_set_appdata(g_uds, in, p[0]);
+        uds_result(r, 0);
+        break;
+    }
+    case 0x0011: {               /* GetApplicationData */
+        uint8_t data[UDS_APPDATA_MAX];
+        uint32_t addr = ipc_resp_static_buffer_addr(r->buf, 0);
+        uint32_t n = uds_get_appdata(g_uds, data);
+        uint8_t *out = uds_guest(addr, n);
+        if (n > p[0] || out == NULL) n = 0;
+        if (n) memcpy(out, data, n);
+        ipc_begin(r, cmd, 2, 2);
+        put_result(r);
+        ipc_put(r, n);
+        ipc_put(r, 2u | (n << 14));
+        ipc_put(r, addr);
+        break;
+    }
+    case 0x0012: {               /* Bind */
+        int k = 0;
+        while (k < UDS_MAX_BINDS && g_uds_binds[k].id != 0) k++;
+        if (p[0] == 0 || (p[2] & 0xFFu) == 0 || k == UDS_MAX_BINDS ||
+            !uds_bind(g_uds, p[0], p[1], (uint8_t)p[2], (uint16_t)p[3])) {
+            uds_result(r, UDS_BAD_ARG);
+            break;
+        }
+        g_uds_binds[k].id = p[0];
+        g_uds_binds[k].ev = new_event_handle("uds-bind", 0);
+        ipc_begin(r, cmd, 1, 2);
+        put_result(r);
+        ipc_put_handle_copy(r, g_uds_binds[k].ev);
+        break;
+    }
+    case 0x0013:                 /* Unbind */
+        uds_unbind(g_uds, p[0]);
+        for (int k = 0; k < UDS_MAX_BINDS; k++)
+            if (p[0] != 0 && g_uds_binds[k].id == p[0]) uds_unbind_event(k);
+        uds_result(r, 0);
+        break;
+    case 0x0014: {               /* PullPacket */
+        uint32_t addr = ipc_resp_static_buffer_addr(r->buf, 0);
+        uint8_t *out = uds_guest(addr, p[2]);
+        uint16_t src = 0;
+        int more = 0;
+        int n = out == NULL ? -2 : uds_pull(g_uds, p[0], out, p[2], &src, &more);
+        /* Liegt noch etwas an, bleibt das Ereignis gesetzt: mehrere Pakete
+         * eines Bildes kommen bei uns auf einmal. */
+        for (int k = 0; more && k < UDS_MAX_BINDS; k++) {
+            Handle *h = g_uds_binds[k].id == p[0] ? get_handle(g_uds_binds[k].ev) : NULL;
+            if (h != NULL) hs_signal(h);
+        }
+        ipc_begin(r, cmd, 3, 2);
+        ipc_put(r, n == -2 ? UDS_TOO_BIG : n < 0 ? UDS_BAD_ARG : 0);
+        ipc_put(r, n > 0 ? (uint32_t)n : 0);
+        ipc_put(r, src);
+        ipc_put(r, 2u | ((n > 0 ? (uint32_t)n : 0) << 14));
+        ipc_put(r, addr);
+        break;
+    }
+    case 0x0015: uds_result(r, 0); break;        /* SetMaxSendDelay */
+    case 0x0017: {               /* SendTo */
+        uint8_t *in = uds_guest(p[7], p[4]);
+        if (in == NULL || p[4] > UDS_MAX_DATA) uds_result(r, UDS_TOO_BIG);
+        else uds_result(r, uds_send(g_uds, (uint16_t)p[1], (uint8_t)p[2], in, p[4]) ? 0 : UDS_BAD_NODE);
+        break;
+    }
+    case 0x001A: {               /* GetChannel */
+        ipc_begin(r, cmd, 2, 0);
+        put_result(r);
+        ipc_put(r, (uint32_t)uds_channel(g_uds));
+        break;
+    }
+    case 0x001D: {               /* CreateNetwork2 */
+        uint8_t *net = uds_guest(p[2], UDS_NET_SIZE), *pass = uds_guest(p[4], p[0]);
+        if (net == NULL || pass == NULL) { uds_result(r, UDS_BAD_ARG); break; }
+        uds_host(g_uds, net, pass, p[0]);
+        printf("[nwm] Netz offen: %02X%02X%02X%02X/%02X, hoechstens %u\n",
+               net[0x10], net[0x11], net[0x12], net[0x13], net[0x14], net[0x1D]);
+        uds_result(r, 0);
+        break;
+    }
+    case 0x001E: {               /* ConnectNetwork2 */
+        uint8_t *net = uds_guest(p[3], UDS_NET_SIZE), *pass = uds_guest(p[5], p[1]);
+        int ok;
+        if (net == NULL || pass == NULL) { uds_result(r, UDS_BAD_ARG); break; }
+        ok = uds_connect(g_uds, net, pass, p[1], (p[0] & 0xFFu) == 2, UDS_CONNECT_MS);
+        printf("[nwm] Verbinden: %s\n", ok > 0 ? "ok" : ok < 0 ? "abgelehnt" : "keine Antwort");
+        uds_result(r, ok > 0 ? 0 : UDS_BAD_NODE);
+        break;
+    }
+    case 0x001F: {               /* DecryptBeaconData: Knotenliste */
+        uint8_t *net = uds_guest(p[1], UDS_NET_SIZE);
+        uint8_t *t24 = uds_guest(p[3], 0xFE), *t25 = uds_guest(p[5], 0xFE);
+        uint8_t *out = uds_guest(ipc_resp_static_buffer_addr(r->buf, 0),
+                                 UDS_MAX_NODES * UDS_NODE_SIZE);
+        if (net && t24 && t25 && out) uds_entry_nodes(net, t24, t25, out);
+        uds_result(r, net && t24 && t25 && out ? 0 : UDS_BAD_ARG);
+        break;
+    }
+    case 0x0020:                 /* Flush */
+    case 0x0021: uds_result(r, 0); break;        /* SetProbeResponseParam */
+    default: generic_command(r, SVC_NWM); break;
+    }
+    uds_poll();
 }
 
 static void dispatch_ipc(uint32_t handle) {
@@ -5777,6 +6044,7 @@ static void sched_service(uint64_t now) {
             }
         }
         hid_poll();
+        uds_poll();
     }
     /* DSP-Takt (EXT_DSP): Frame atomar zum Gast ausfuehren, Interrupt
      * zustellen (Azahar AudioTickCallback in core_timing). */
