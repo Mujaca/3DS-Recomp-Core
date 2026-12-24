@@ -1259,6 +1259,15 @@ static int p_lookup_texel(ArmCpu *c, uint32_t unit, uint32_t texaddr, int x, int
     return 1;
 }
 
+/* Texelnummer: abrunden, auch im Negativen. Azahars Software-Renderer kuerzt
+   zur Null hin; bei Koordinaten von -1 bis 0 mit Repeat greift die letzte
+   Reihe dann auf den gegenueberliegenden Rand (Linie im Sand am Ufer).
+   Toleranz knapp unter 0 wie im Shader (Raster 1/4096). */
+static int p_texel_index(float x)
+{
+    return x < 0.0f ? (int)floorf(x + 1.0f / 8192.0f) : (int)x;
+}
+
 /* Eine Adresse inkl. Wrap/Border/Farbtiefe (t invertiert) sampeln. */
 static int p_texel_wrapped(ArmCpu *c, uint32_t unit, uint32_t texaddr, int s, int t,
                            unsigned char out[4])
@@ -1387,7 +1396,7 @@ static void p_sample_tex(ArmCpu *c, uint32_t unit, float u, float v, float tc0_w
         }
     }
 
-    if (!p_texel_wrapped(c, unit, texaddr, (int)(u * (float)w), (int)(v * (float)h), out))
+    if (!p_texel_wrapped(c, unit, texaddr, p_texel_index(u * (float)w), p_texel_index(v * (float)h), out))
         out[0] = out[1] = out[2] = out[3] = 0;
 
     if (unit == 0u && (type == 2u || type == 4u)) {

@@ -662,7 +662,7 @@ static const char *k_hlsl =
     "  if (w <= 0 || h <= 0) return uint4(0, 0, 0, 0);\n"
     "  uint border = c1.x;\n"
     "  uint ws = c0.z, wt = c0.w;\n"
-    /* Texelwahl (Nearest, wie p_sample_tex: (int)(u * w)) auf einem Raster
+    /* Texelwahl (Nearest, wie p_texel_index) auf einem Raster
        von 1/4096 Texel: Liegt eine Pixelmitte exakt auf einer Texelgrenze
        (2:1-Verkleinerung der 3D-Zwischenbilder im Dialog), liefert die
        D3D-Interpolation der Grafikkarte knapp k - eps und damit ueberall den
@@ -673,8 +673,8 @@ static const char *k_hlsl =
        Das Raster ist feiner als die PICA-Texturkoordinaten (f24, 16 Bit
        Mantisse; Azahar interpoliert Attribute in f24) und groeber als der
        D3D-Interpolationsfehler; 1/16384 war gemessen zu fein. */
-    "  int s = (int)trunc(round(uv.x * (float)w * 4096.0) / 4096.0);\n"
-    "  int t = (int)trunc(round(uv.y * (float)h * 4096.0) / 4096.0);\n"
+    "  int s = (int)floor(round(uv.x * (float)w * 4096.0) / 4096.0);\n"
+    "  int t = (int)floor(round(uv.y * (float)h * 4096.0) / 4096.0);\n"
     "  bool bs = (ws == 1) ? (s < 0 || s >= w) : (ws == 5 && s >= w);\n"
     "  bool bt = (wt == 1) ? (t < 0 || t >= h) : (wt == 5 && t >= h);\n"
     "  if (bs || bt)\n"

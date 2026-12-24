@@ -563,11 +563,14 @@ static void test_texture_wrap(ArmCpu *c, unsigned char *mem)
     static const struct {
         uint32_t cfg; const char *name; unsigned exp_r;
     } cases[] = {
-        {2u << 12, "Repeat", 0x40},
+        /* Pixel (0,0): u = -0.8125, Breite 2 -> abgerundet Texel -2.
+           Repeat: u + 1 = 0.1875 -> Texel 0; gespiegelt: 0.8125 -> Texel 1.
+           (Azahars Software-Renderer kuerzt zu -1 und vertauscht beide.) */
+        {2u << 12, "Repeat", 0x30},
         {0u, "ClampToEdge", 0x30},
-        {3u << 12, "MirroredRepeat", 0x30},
+        {3u << 12, "MirroredRepeat", 0x40},
         {1u << 12, "ClampToBorder", 0xDD},
-        {5u << 12, "ClampToBorder2 (negativ = Repeat)", 0x40},
+        {5u << 12, "ClampToBorder2 (negativ = Repeat)", 0x30},
     };
     int i;
     for (i = 0; i < (int)(sizeof(cases) / sizeof(cases[0])); i++) {
