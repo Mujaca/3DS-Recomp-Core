@@ -596,10 +596,28 @@ static void data_root_fallback(void) {
     if (SetCurrentDirectoryW(exe)) printf("[port] Arbeitsverzeichnis: %ls\n", exe);
 }
 
+/* Laeuft das Spiel schon, ist dies der naechste Spieler: eigener Spielstand
+ * (out/savedata2 ...), eigene Einstellungen, eigene Konsolenkennung. Laeufe
+ * mit --savedata zaehlen nicht mit. Der Mutex lebt bis zum Programmende. */
+static int claim_player(void) {
+    for (int i = 1; i <= 8; i++) {
+        char name[160];
+        HANDLE h;
+        snprintf(name, sizeof(name), "Local\\3ds-port-%s-%d", GAME_TITLE, i);
+        for (char *c = name + 6; *c; c++)
+            if (*c == '\\') *c = '_';
+        h = CreateMutexA(NULL, TRUE, name);
+        if (h != NULL && GetLastError() != ERROR_ALREADY_EXISTS) return i;
+        if (h != NULL) CloseHandle(h);
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
     const char *romfs = "out/romfs";
     const char *shot = NULL;
     const char *savedata = NULL;
+    char player_save[32], window_title[96] = GAME_TITLE;
     int frames_limit = -1;
     int guest_limit = -1;
     int shot_every = 0;
@@ -617,6 +635,16 @@ int main(int argc, char **argv) {
     /* Arbeitspaket 7: Ausgabe immer in logs/port-*.log (logtee.h). */
     log_init();
     setvbuf(stdout, NULL, _IONBF, 0);
+    {
+        int own = 0;
+        for (int i = 1; i < argc; i++) own |= strcmp(argv[i], "--savedata") == 0;
+        if (!own) win_set_player(claim_player());
+    }
+    if (win_player() > 1) {
+        snprintf(player_save, sizeof(player_save), "out/savedata%d", win_player());
+        savedata = player_save;
+        snprintf(window_title, sizeof(window_title), GAME_TITLE " - %d", win_player());
+    }
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--console") == 0) console_cli = 1;
         else if (strcmp(argv[i], "--no-console") == 0) console_cli = 0;
@@ -741,7 +769,7 @@ int main(int argc, char **argv) {
     if (renderer_hw) gpu_pica_set_render_hw(1);
 
     if (det || g_live != NULL) win_set_no_activate(1);
-    if (!win_open(FB_W, FB_H, GAME_TITLE)) {
+    if (!win_open(FB_W, FB_H, window_title)) {
         return fatal(3, "Fenster konnte nicht geoeffnet werden");
     }
     /* M17: Ausgabe des HW-Renderers ueber eine D3D11-Swapchain je Fenster,
@@ -776,7 +804,7 @@ int main(int argc, char **argv) {
     win_set_touch_rect(BOT_X, BOT_Y, 320, 240);
     /* Titelzeile ohne Diagnose; mit --debug / [debug] overlay = 1 kommen
        fps und Gast-Frames dazu, und das Fenster zeigt die Statuszeilen. */
-    win_set_title(GAME_TITLE);
+    win_set_title(window_title);
     win_status("Tasten: port.ini neben port.exe (Standard siehe docs/FRONTEND.md)", 2);
     win_status("Esc/F1=Optionen  F11=Vollbild  Touch=Maus ueber dem unteren Screen", 3);
     {

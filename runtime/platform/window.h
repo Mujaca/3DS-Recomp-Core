@@ -175,8 +175,11 @@ const char *win_keymap_name(int slot);
 int win_keymap_vk(int slot);
 void win_keymap_set(int slot, int vk);
 void win_key_name(int vk, char *out, size_t n);
-int win_gamepad(void);
-void win_set_gamepad(int on);
+int win_gamepad(void);                      /* 0 aus, 1 aktives Fenster, 2 immer */
+void win_set_gamepad(int mode);
+/* Nummer dieses Spielers auf dem PC (1..), siehe main.c claim_player. */
+int win_player(void);
+void win_set_player(int player);
 
 /* Fuer Lua-Mods (host.*, docs/MODDING.md). Lesen nur Host-Zustand.
  * win_mouse_touch: 1 = Zeiger ueber einem Spielfenster; tx/ty in Pixeln

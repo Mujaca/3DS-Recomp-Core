@@ -6,6 +6,7 @@
 #include "hw_present.h"
 #include "host_output.h"
 
+#include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -21,7 +22,7 @@ static const Txt k_tabs[TAB_N] = {
 enum {
     R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FPS,
     R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
-    R_VOLUME, R_LANG, R_PAD, R_N
+    R_VOLUME, R_LANG, R_PAD, R_PLAYER, R_N
 };
 static const struct { int tab; Txt name, help; } k_rows[R_N] = {
     { TAB_VIEW, { L"Fenstergr\u00f6\u00dfe", L"Window size" },
@@ -53,10 +54,13 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
     { TAB_GAME, { L"Sprache", L"Language" },
       { L"Gilt ab dem n\u00e4chsten Start", L"Takes effect at the next start" } },
     { TAB_GAME, { L"Gamepad", L"Gamepad" },
-      { L"Xbox-kompatible Controller", L"Xbox compatible controllers" } },
+      { L"Immer = auch, wenn das Fenster hinten liegt", L"Always = even while in the background" } },
+    { TAB_GAME, { L"Weiterer Spieler", L"Another player" },
+      { L"Neues Fenster mit eigenem Spielstand", L"New window with its own save data" } },
 };
 
 static const Txt k_on = { L"An", L"On" }, k_off = { L"Aus", L"Off" };
+static const Txt k_always = { L"Immer", L"Always" }, k_start = { L"Starten", L"Start" };
 static const Txt k_sharp = { L"Scharf", L"Sharp" };
 static const Txt k_layouts[WIN_LAYOUT_N] = {
     { L"\u00dcbereinander", L"Stacked" },
@@ -192,7 +196,10 @@ static void row_value(int id, wchar_t *out, size_t n)
         case R_PIP_AUTO: swprintf(out, n, L"%ls", tr(win_pip().autobig ? &k_on : &k_off)); break;
         case R_VOLUME: swprintf(out, n, L"%d %%", host_audio_volume()); break;
         case R_LANG: swprintf(out, n, L"%ls", k_lang[lang_index()].name); break;
-        case R_PAD: swprintf(out, n, L"%ls", tr(win_gamepad() ? &k_on : &k_off)); break;
+        case R_PAD:
+            swprintf(out, n, L"%ls", tr(win_gamepad() == 2 ? &k_always : win_gamepad() ? &k_on : &k_off));
+            break;
+        case R_PLAYER: swprintf(out, n, L"%ls", tr(&k_start)); break;
         default: out[0] = 0; break;
     }
 }
@@ -207,6 +214,26 @@ static void set_layout(int layout)
 static int is_slider(int id)
 {
     return id == R_VOLUME || id == R_PIP_SIZE || id == R_PIP_MARGIN || id == R_PIP_ALPHA;
+}
+
+/* Dasselbe Programm noch einmal, ohne Startoptionen: main.c gibt ihm die
+ * naechste freie Spielernummer und damit einen eigenen Spielstand. */
+static void start_player(void)
+{
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 4];
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    static ULONGLONG last;
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH || GetTickCount64() - last < 3000) return;
+    last = GetTickCount64();
+    swprintf(cmd, MAX_PATH + 4, L"\"%ls\"", exe);
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        printf("[port] weiterer Spieler: Fehler %lu\n", (unsigned long)GetLastError());
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
 }
 
 /* Einen Wert um dir (-1/+1) weiterstellen, anwenden und speichern. */
@@ -272,8 +299,12 @@ static void row_step(int id, int dir)
             win_config_set("system", "language", k_lang[i].ini);
             break;
         case R_PAD:
-            win_set_gamepad(!win_gamepad());
-            win_config_set("gamepad", "enabled", win_gamepad() ? "1" : "0");
+            win_set_gamepad((win_gamepad() + dir + 3) % 3);
+            snprintf(v, sizeof(v), "%d", win_gamepad());
+            win_config_set("gamepad", "enabled", v);
+            break;
+        case R_PLAYER:
+            if (dir > 0) start_player();
             break;
         default: break;
     }

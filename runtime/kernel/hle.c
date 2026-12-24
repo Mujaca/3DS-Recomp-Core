@@ -461,10 +461,31 @@ typedef struct {
     int prio;          /* Gast-Prioritaet aus svcCreateThread (kleiner = hoeher) */
     int proc_id;       /* svcCreateThread processor_id (0 AppCore, 1 SysCore) */
     uint32_t handle;   /* Handle aus svcCreateThread */
+    HANDLE host;       /* Host-Thread des letzten Gast-Threads auf diesem Platz */
 } GuestThread;
 static GuestThread g_threads[32];
 
-static int g_thread_count = 0;
+static int g_thread_count = 0;       /* belegte oder schon benutzte Plaetze */
+static int g_thread_total = 0;       /* je erzeugte Threads: Quelle der Ids */
+
+/* Freier Platz fuer einen neuen Gast-Thread, sonst -1. Plaetze beendeter
+ * Threads werden wieder benutzt: Spiele starten im Lauf der Zeit beliebig
+ * viele kurze Threads (Fantasy Life je Suche nach Mitspielern einen). Der alte
+ * Host-Thread hat den Stab schon abgegeben und laeuft nur noch aus. */
+static int thread_slot(void) {
+    for (int i = 0; i < 32; i++) {
+        GuestThread *t = &g_threads[i];
+        if (t->used) continue;
+        if (t->host != NULL) {
+            WaitForSingleObject(t->host, INFINITE);
+            CloseHandle(t->host);
+            t->host = NULL;
+        }
+        if (i >= g_thread_count) g_thread_count = i + 1;
+        return i;
+    }
+    return -1;
+}
 
 static void thread_signal_exit(ArmCpu *c);
 
@@ -5432,6 +5453,12 @@ static void uds_poll(void) {
                 hs_signal(h);
 }
 
+/* Programmende mitten im Spiel: die anderen sollen nicht auf das Zeitlimit
+ * warten muessen. */
+static void uds_bye(void) {
+    if (g_uds != NULL) uds_leave(g_uds);
+}
+
 static void uds_unbind_event(int k) {
     close_handle_slot(g_uds_binds[k].ev);
     g_uds_binds[k].id = g_uds_binds[k].ev = 0;
@@ -5480,6 +5507,8 @@ static void nwm_command(Ipc *r) {
         printf("[nwm] cmd=0x%04X %08X %08X %08X %08X\n", cmd, p[0], p[1], p[2], p[3]);
 
     if (cmd == 0x001Bu) {        /* InitializeWithVersion */
+        static int once = 0;
+        if (!once++) atexit(uds_bye);
         uds_finalize();
         g_uds = uds_open(UDS_PORT_BASE, (const uint8_t *)&p[1]);
         if (g_uds == NULL) {
@@ -6232,6 +6261,7 @@ static void sched_init_once(void) {
 /* Traegt einen Gast-Thread in die Wahl ein (Index 0 = Hauptthread). */
 static SchedThread *sched_register(int idx, uint32_t tid, int prio, int state) {
     SchedThread *s = &g_sched[idx];
+    if (s->ev != NULL) CloseHandle(s->ev);
     memset(s, 0, sizeof(*s));
     s->prio = prio;
     s->tid = tid;
@@ -6559,12 +6589,18 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
                 Handle *th = get_handle(h);
                 if (th != NULL) th->kind = HK_THREAD;   /* ShouldWait: lebt noch */
             }
-            if (g_thread_count < 32) {
-                GuestThread *t = &g_threads[g_thread_count];
-                ArmCpu *tc = (ArmCpu *)calloc(1, sizeof(ArmCpu));
+            int slot = thread_slot();
+            if (slot < 0) printf("[kern] mehr als 32 Threads gleichzeitig, entry=%08X\n", entry);
+            else {
+                GuestThread *t = &g_threads[slot];
+                ArmCpu *tc = t->cpu != NULL ? t->cpu : (ArmCpu *)malloc(sizeof(ArmCpu));
                 if (tc != NULL) {
+                    memset(tc, 0, sizeof(*tc));
                     arm_cpu_init(tc, c->mem, c->mem_size);
-                    tc->tpidruro = c->tpidruro + (uint32_t)(g_thread_count + 1) * 0x1000u;
+                    /* je Platz eine Seite, unabhaengig vom Erzeuger; leer wie
+                       auf der Konsole */
+                    tc->tpidruro = g_main_cpu->tpidruro + (uint32_t)(slot + 1) * 0x1000u;
+                    memset(c->mem + tc->tpidruro, 0, 0x1000u);
                     tc->r[0] = arg;
                     tc->r[13] = stack;
                     tc->r[15] = entry;
@@ -6573,7 +6609,7 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
                     t->entry = entry;
                     /* Eindeutig und nie wiederverwendet (ks_thread_id): Wartelisten,
                        Mutex-Besitz und GetThreadId haengen an der Id. */
-                    t->id = (int)ks_thread_id(g_thread_count);
+                    t->id = (int)ks_thread_id(g_thread_total++);
                     t->prio = (int)prio;
                     t->proc_id = (int)proc;
                     t->handle = h;
@@ -6584,9 +6620,8 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
                     /* Azahar CreateThread: neuer Thread ist Ready und steht
                        hinten in seiner Prioritaetsklasse; ob er sofort
                        laeuft, entscheidet der Preemptionspunkt nach dem SVC. */
-                    sched_register(g_thread_count + 1, (uint32_t)t->id, (int)prio, ST_READY);
-                    g_thread_count++;
-                    CreateThread(NULL, 0, guest_thread_main, t, 0, NULL);
+                    sched_register(slot + 1, (uint32_t)t->id, (int)prio, ST_READY);
+                    t->host = CreateThread(NULL, 0, guest_thread_main, t, 0, NULL);
                 }
             }
             c->r[1] = h;
@@ -7108,7 +7143,14 @@ static uint32_t hle_svc_dispatch(ArmCpu *c, uint32_t imm) {
  * der Rueckkehr in den Gastcode; hier sched_preempt_check() nach dem
  * Abarbeiten externer Ereignisse. */
 uint32_t hle_svc(ArmCpu *c, uint32_t imm) {
+    uint32_t arg0 = c->r[0], arg1 = c->r[1];
     uint32_t r = hle_svc_dispatch(c, imm);
+    if (r == RESULT_INVALID_HANDLE) {        /* fast immer ein Fehler im Port */
+        static int n = 0;
+        if (n++ < 20)
+            printf("[kern] ungueltiges Handle: svc=%02X r0=%X r1=%X lr=%08X blk=%08X\n",
+                   imm, arg0, arg1, c->r[14], arm_last_block);
+    }
     if (t_has_baton) {
         sched_service(guest_ns());
         sched_preempt_check();

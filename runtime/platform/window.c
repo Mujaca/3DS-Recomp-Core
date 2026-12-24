@@ -71,18 +71,35 @@ static KeyMap g_map = {
     VK_TAB
 };
 
+/* Mehrere Spiele auf einem PC: jeder Spieler hat eigene Einstellungen. */
+static int g_player = 1;
+
+int win_player(void) { return g_player; }
+
 static void config_path(char *out, size_t n) {
+    char name[16] = "port.ini";
     char exe[MAX_PATH];
     DWORD len = GetModuleFileNameA(NULL, exe, sizeof(exe));
     if (len > 0 && len < sizeof(exe)) {
         char *slash = strrchr(exe, '\\');
         if (slash != NULL) {
             *slash = '\0';
-            snprintf(out, n, "%s\\port.ini", exe);
+            if (g_player > 1) snprintf(name, sizeof(name), "port%d.ini", g_player);
+            snprintf(out, n, "%s\\%s", exe, name);
             return;
         }
     }
     snprintf(out, n, "port.ini");
+}
+
+/* Vor dem ersten Zugriff auf die Einstellungen. Spieler 2 beginnt mit denen
+ * von Spieler 1. */
+void win_set_player(int player) {
+    char first[MAX_PATH + 32], own[MAX_PATH + 32];
+    config_path(first, sizeof(first));
+    g_player = player;
+    config_path(own, sizeof(own));
+    if (player > 1) CopyFileA(first, own, TRUE);
 }
 
 static void write_default_config(const char *path) {
@@ -116,7 +133,8 @@ static void write_default_config(const char *path) {
           "TOUCH_VIEW = Tab\n"
           "\n"
           "[gamepad]\n"
-          "# XInput-Gamepad zusaetzlich zur Tastatur (0 = aus).\n"
+          "# XInput-Gamepad zusaetzlich zur Tastatur: 0 = aus, 1 = im aktiven Fenster,\n"
+          "# 2 = immer (zwei Spieler an einem PC: einer spielt mit der Tastatur).\n"
           "enabled = 1\n"
           "\n"
           "[display]\n"
@@ -272,7 +290,7 @@ void win_keymap_set(int slot, int vk) {
 }
 
 int win_gamepad(void) { return g_xinput_enabled; }
-void win_set_gamepad(int on) { g_xinput_enabled = on != 0; }
+void win_set_gamepad(int mode) { g_xinput_enabled = mode < 0 || mode > 2 ? 1 : mode; }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -320,7 +338,7 @@ static void load_config(void) {
                 int vk = key_name_to_vk(val);
                 if (slot != NULL && vk >= 0) *slot = vk;
             } else if (ieq(section, "gamepad") && ieq(key, "enabled")) {
-                g_xinput_enabled = (atoi(val) != 0);
+                win_set_gamepad(atoi(val));
             } else if (ieq(section, "display") && ieq(key, "layout")) {
                 if (ieq(val, "split")) g_layout = WIN_LAYOUT_SPLIT;
                 else if (ieq(val, "side")) g_layout = WIN_LAYOUT_SIDE;
@@ -1418,9 +1436,10 @@ void win_input_poll(WinInput *out) {
     /* Optionales XInput-Gamepad zusaetzlich zur Tastatur. XInput ist global
      * (unabhaengig vom Fokus); wie die Tastatur (Fenstermeldungen) wirkt das
      * Gamepad nur, solange dieses Fenster im Vordergrund ist. Sonst steuerte
-     * ein Controller alle laufenden Instanzen gleichzeitig. */
+     * ein Controller alle laufenden Instanzen gleichzeitig. Einstellung 2
+     * laesst es immer wirken: zwei Spieler an einem PC. */
     fg = GetForegroundWindow();
-    if (fg != NULL && pane_of(fg) != NULL)
+    if (g_xinput_enabled == 2 || (fg != NULL && pane_of(fg) != NULL))
         (void)xinput_poll(out);
 
     if (g_has_touch_rect) {
