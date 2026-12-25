@@ -629,6 +629,7 @@ int main(int argc, char **argv) {
     int gast_shot_next = 0;
     int renderer_hw = 1;      /* M17: Hardware-Renderer ist Standard */
     int scale = 0;
+    int antialias = -1;       /* -1 = port.ini [display] antialias, Standard an */
     int smooth = -1;          /* -1 = port.ini [display] smooth */
     int texfilter = -1;       /* -1 = port.ini [display] texture_filter */
     int det = 0;
@@ -687,8 +688,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--no-fps") == 0) win_set_fps_overlay(0);
         else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             scale = atoi(argv[++i]);
-            if (scale < 1 || scale > 4) {
-                printf("[port] --scale %d ungueltig (1..4), nehme 1\n", scale);
+            if (scale < 1 || scale > HW_SCALE_MAX) {
+                printf("[port] --scale %d ungueltig (1..%d), nehme 1\n", scale, HW_SCALE_MAX);
                 scale = 1;
             }
         }
@@ -699,6 +700,7 @@ int main(int argc, char **argv) {
                 printf("[port] --texture-filter '%s' unbekannt (none, linear, xbrz, sharp, net), nehme none\n", f);
             if (texfilter < 0) texfilter = HW_TEXFILTER_NONE;
         }
+        else if (strcmp(argv[i], "--antialias") == 0 && i + 1 < argc) antialias = atoi(argv[++i]);
         else if (strcmp(argv[i], "--smooth") == 0 && i + 1 < argc) smooth = atoi(argv[++i]);
         else if (strcmp(argv[i], "--shot-scaled") == 0) g_shot_scaled = 1;
         else if (strcmp(argv[i], "--single-window") == 0) win_set_split(0);
@@ -799,6 +801,11 @@ int main(int argc, char **argv) {
             char v[16];
             smooth = win_config_get("display", "smooth", v, sizeof(v)) ? atoi(v) : 0;
         }
+        if (antialias < 0) {
+            char v[16];
+            antialias = win_config_get("display", "antialias", v, sizeof(v)) ? atoi(v) : 1;
+        }
+        hw_set_antialias(antialias);
         hw_set_interp(smooth >= 120 ? 3 : smooth >= 60 ? 1 : 0);
         hw_texture_filter_sync(det);   /* reproduzierbare hd-Bilder */
         hw_set_texture_filter(texfilter);

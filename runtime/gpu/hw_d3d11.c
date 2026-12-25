@@ -402,6 +402,9 @@ typedef struct {
     /* Arbeitspaket 10: chash/dhash werden erst gebildet, wenn das
      * veroeffentlichte Ergebnis (HwPub-Id) im Gast steht. */
     unsigned long long cpend, dpend;
+    /* Kantenglaettung: Raeumliches gezeichnet und noch nicht geglaettet,
+     * betroffenes Rechteck (native Pixel, x1/y1 ausschliesslich). */
+    int aa_3d, aa_x0, aa_y0, aa_x1, aa_y1;
 } HwSurf;
 #define HW_SURF_N 8
 static HwSurf g_surf[HW_SURF_N];
@@ -3171,6 +3174,55 @@ static const char *k_hlsl_util =
     "  c = q_fb(u1.y, c);\n"
     "  return float4(c) / 255.0;\n"
     "}\n"
+    /* Kantenglaettung (FXAA, eigene Umsetzung nach Lottes): Kante an den
+       Helligkeiten der Nachbarn erkennen, beide Enden der Kante suchen und
+       quer zu ihr um einen Bruchteil eines Pixels versetzt lesen. Flaechen
+       ohne Kante bleiben bitgleich, das Alpha immer. */
+    "SamplerState usmp : register(s0);\n"
+    "float aa_l(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }\n"
+    "float aa_at(float2 uv) { return aa_l(usrc.SampleLevel(usmp, uv, 0).rgb); }\n"
+    "float4 AaPS(float4 p : SV_Position) : SV_Target {\n"
+    "  static const float step_[10] = { 1, 1, 1, 1, 1.5, 2, 2, 2, 4, 8 };\n"
+    "  float W, H; usrc.GetDimensions(W, H);\n"
+    "  float2 px = 1.0 / float2(W, H), uv = p.xy * px;\n"
+    "  float4 c = usrc.Load(int3(int2(p.xy), 0));\n"
+    "  float m = aa_l(c.rgb);\n"
+    "  float n = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(0, -1)).rgb), s = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(0, 1)).rgb);\n"
+    "  float w = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(-1, 0)).rgb), e = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(1, 0)).rgb);\n"
+    "  float hi = max(m, max(max(n, s), max(w, e))), lo = min(m, min(min(n, s), min(w, e)));\n"
+    "  float range = hi - lo;\n"
+    "  if (range < max(0.04, hi * 0.125)) return c;\n"
+    "  float nw = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(-1, -1)).rgb), ne = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(1, -1)).rgb);\n"
+    "  float sw = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(-1, 1)).rgb), se = aa_l(usrc.SampleLevel(usmp, uv, 0, int2(1, 1)).rgb);\n"
+    /* Risse: wo Bodenteile nicht dieselben Ecken haben, scheint in hoher
+       Aufloesung vereinzelt der schwarze Grund durch. */
+    "  if (max(c.r, max(c.g, c.b)) < 0.02) {\n"
+    "    float h2 = max(max(max(n, s), max(w, e)), max(max(nw, ne), max(sw, se)));\n"
+    "    float l2_ = min(min(min(n, s), min(w, e)), min(min(nw, ne), min(sw, se)));\n"
+    "    if (l2_ > 0.15 && h2 - l2_ < 0.25)\n"
+    "      return float4(0.5 * (usrc.Load(int3(int2(p.xy) - int2(1, 1), 0)).rgb + usrc.Load(int3(int2(p.xy) + int2(1, 1), 0)).rgb), c.a);\n"
+    "  }\n"
+    "  float eh = abs(nw + sw - 2 * w) + 2 * abs(n + s - 2 * m) + abs(ne + se - 2 * e);\n"
+    "  float ev = abs(nw + ne - 2 * n) + 2 * abs(w + e - 2 * m) + abs(sw + se - 2 * s);\n"
+    "  bool hz = eh >= ev;\n"
+    "  float l1 = hz ? n : w, l2 = hz ? s : e, g1 = abs(l1 - m), g2 = abs(l2 - m);\n"
+    "  bool first = g1 >= g2;\n"
+    "  float2 acr = hz ? float2(0, px.y) : float2(px.x, 0), alo = hz ? float2(px.x, 0) : float2(0, px.y);\n"
+    "  if (first) acr = -acr;\n"
+    "  float avg = 0.5 * ((first ? l1 : l2) + m), g = 0.25 * max(g1, g2);\n"
+    "  float2 b = uv + 0.5 * acr;\n"
+    "  float d1 = 0, d2 = 0, e1 = 0, e2 = 0; bool r1 = false, r2 = false;\n"
+    "  [loop] for (int i = 0; i < 10 && !(r1 && r2); i++) {\n"
+    "    if (!r1) { d1 += step_[i]; e1 = aa_at(b - alo * d1) - avg; r1 = abs(e1) >= g; }\n"
+    "    if (!r2) { d2 += step_[i]; e2 = aa_at(b + alo * d2) - avg; r2 = abs(e2) >= g; }\n"
+    "  }\n"
+    "  bool near1 = d1 < d2;\n"
+    "  bool good = ((near1 ? e1 : e2) < 0) != (m - avg < 0);\n"
+    "  float off = good ? 0.5 - min(d1, d2) / (d1 + d2) : 0;\n"
+    "  float sub = saturate(abs((2 * (n + s + w + e) + nw + ne + sw + se) / 12 - m) / range);\n"
+    "  sub = smoothstep(0, 1, sub); off = max(off, 0.5 * sub * sub);\n"
+    "  return float4(usrc.SampleLevel(usmp, uv + acr * off, 0).rgb, c.a);\n"
+    "}\n"
     /* OvPS (tex_overlay): Kachelzeilen einer RGBA8/RGB8-Textur, deren Bytes
        teils in ausstehenden Ergebnissen liegen. Fenster A: ein RGBA8-Ziel
        (GPU-Kopie usrc). u0 = (Texturbreite, Format, Bytes je Texel,
@@ -3268,6 +3320,29 @@ static ID3D11PixelShader *util_ps(const char *entry)
     return ps;
 }
 
+static int g_aa;
+static ID3D11PixelShader *g_aa_ps;
+static ID3D11SamplerState *g_aa_smp;
+static ID3D11DeviceContext *g_aa_dc;      /* Zustand des Batches bleibt stehen */
+
+static void aa_init(void)
+{
+    D3D11_SAMPLER_DESC sm;
+    memset(&sm, 0, sizeof(sm));
+    sm.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    sm.AddressU = sm.AddressV = sm.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    g_aa_ps = util_ps("AaPS");
+    if (FAILED(ID3D11Device_CreateSamplerState(g_dev, &sm, &g_aa_smp))) g_aa_smp = NULL;
+    if (FAILED(ID3D11Device_CreateDeferredContext(g_dev, 0, &g_aa_dc))) g_aa_dc = NULL;
+}
+
+static void aa_release(void)
+{
+    if (g_aa_ps) { ID3D11PixelShader_Release(g_aa_ps); g_aa_ps = NULL; }
+    if (g_aa_smp) { ID3D11SamplerState_Release(g_aa_smp); g_aa_smp = NULL; }
+    if (g_aa_dc) { ID3D11DeviceContext_Release(g_aa_dc); g_aa_dc = NULL; }
+}
+
 static int util_init(void)
 {
     ID3DBlob *b = NULL, *err = NULL;
@@ -3292,6 +3367,8 @@ static int util_init(void)
     g_ups_ps = util_ps("UpSPS");
     g_dt_ps = util_ps("DtPS");
     if (!g_up_ps || !g_upd_ps || !g_ups_ps || !g_dt_ps) return 0;
+    /* Optional: ohne sie keine Kantenglaettung */
+    aa_init();
     /* Optional (ohne: Texturen ueber ausstehenden Zielen werden gelesen). */
     g_ov_ps = util_ps("OvPS");
     {
@@ -3350,6 +3427,7 @@ static void util_release(void)
     if (g_dt_ps) { ID3D11PixelShader_Release(g_dt_ps); g_dt_ps = NULL; }
     if (g_ov_ps) { ID3D11PixelShader_Release(g_ov_ps); g_ov_ps = NULL; }
     if (g_ov_cb) { ID3D11Buffer_Release(g_ov_cb); g_ov_cb = NULL; }
+    aa_release();
     if (g_util_cb) { ID3D11Buffer_Release(g_util_cb); g_util_cb = NULL; }
     if (g_dss_upd) { ID3D11DepthStencilState_Release(g_dss_upd); g_dss_upd = NULL; }
     for (i = 0; i < 8; i++)
@@ -4060,6 +4138,8 @@ static uint32_t fb_fmt_bpp(uint32_t f)
     }
 }
 
+static void aa_run(HwSurf *sf);
+
 static void disp_invalidate_range(const unsigned char *dst, uint32_t extent)
 {
     int i;
@@ -4137,6 +4217,7 @@ void hw_display_transfer(const unsigned char *src, const unsigned char *dst,
         d->th = (int)oh * s;
     }
     pend_flush();
+    if (sf->aa_3d) aa_run(sf);              /* Bild ohne flache Anzeigen */
     u[0] = (uint32_t)s; u[1] = hs; u[2] = vs; u[3] = flags & 1u;
     u[4] = in_fmt; u[5] = out_fmt; u[6] = oh * (uint32_t)s; u[7] = in_h * (uint32_t)s;
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &d->rtv, NULL);
@@ -4244,7 +4325,7 @@ void hw_diag_waits(unsigned long long *lock_us, unsigned long long *readback_us)
 void hw_set_scale(int s)
 {
     if (s < 1) s = 1;
-    if (s > 4) s = 4;
+    if (s > HW_SCALE_MAX) s = HW_SCALE_MAX;
     hw_lock_enter();
     if (s != g_scale) {
         if (g_ready) {
@@ -4342,6 +4423,93 @@ out:
     return ok;
 }
 
+/* ---- Kantenglaettung ----------------------------------------------------
+ * Ein Durchgang je Bild ueber das raeumlich Gezeichnete, unmittelbar bevor
+ * das Spiel seine flachen Anzeigen (Schrift, Symbole) darueberlegt; die
+ * bleiben dadurch unberuehrt. Raeumlich = perspektivisch mit Tiefentest,
+ * flach = ohne Tiefentest und alle Ecken mit gleichem w. Nur interne
+ * Aufloesung, also nur Anzeige. */
+static void aa_run(HwSurf *sf)
+{
+    ID3D11CommandList *cl = NULL;
+    D3D11_VIEWPORT vp;
+    int m;
+    sf->aa_3d = 0;
+    if (!g_aa || !g_aa_ps || !g_aa_dc || !g_aa_smp || !g_hr_shadow || !g_hr_shadow_srv ||
+        g_hr_shadow_w != sf->w * g_scale || g_hr_shadow_h != sf->h * g_scale ||
+        sf->aa_x1 <= sf->aa_x0 || sf->aa_y1 <= sf->aa_y0) return;
+    memset(&vp, 0, sizeof(vp));
+    vp.TopLeftX = (float)(sf->aa_x0 * g_scale);
+    vp.TopLeftY = (float)(sf->aa_y0 * g_scale);
+    vp.Width = (float)((sf->aa_x1 - sf->aa_x0) * g_scale);
+    vp.Height = (float)((sf->aa_y1 - sf->aa_y0) * g_scale);
+    vp.MaxDepth = 1.0f;
+    for (m = -1; m < sf->mid_n; m++) {
+        ID3D11ShaderResourceView *none = NULL;
+        ID3D11DeviceContext_CopyResource(g_aa_dc, (ID3D11Resource *)g_hr_shadow,
+                                         (ID3D11Resource *)(m < 0 ? sf->ctex : sf->mctex[m]));
+        ID3D11DeviceContext_OMSetRenderTargets(g_aa_dc, 1, m < 0 ? &sf->crtv : &sf->mrtv[m], NULL);
+        ID3D11DeviceContext_RSSetViewports(g_aa_dc, 1, &vp);
+        ID3D11DeviceContext_RSSetState(g_aa_dc, g_rs_util);
+        ID3D11DeviceContext_IASetPrimitiveTopology(g_aa_dc, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D11DeviceContext_VSSetShader(g_aa_dc, g_fs_vs, NULL, 0);
+        ID3D11DeviceContext_PSSetShader(g_aa_dc, g_aa_ps, NULL, 0);
+        ID3D11DeviceContext_PSSetSamplers(g_aa_dc, 0, 1, &g_aa_smp);
+        ID3D11DeviceContext_PSSetShaderResources(g_aa_dc, 0, 1, &g_hr_shadow_srv);
+        ID3D11DeviceContext_OMSetBlendState(g_aa_dc, g_bs_util, NULL, 0xFFFFFFFFu);
+        ID3D11DeviceContext_Draw(g_aa_dc, 3, 0);
+        ID3D11DeviceContext_PSSetShaderResources(g_aa_dc, 0, 1, &none);
+    }
+    if (SUCCEEDED(ID3D11DeviceContext_FinishCommandList(g_aa_dc, FALSE, &cl)) && cl) {
+        ID3D11DeviceContext_ExecuteCommandList(g_ctx, cl, TRUE);
+        ID3D11CommandList_Release(cl);
+    }
+}
+
+/* Vor jedem Batch in interner Aufloesung (v, n: seine Ecken). */
+static void aa_batch(HwSurf *sf, const HwVertex *v, UINT n)
+{
+    UINT i;
+    int flat = 1, x0, y0, x1, y1;
+    if (n == 0u || !g_aa) return;
+    for (i = 1; i < n && flat; i++) flat = v[i].pos[3] == v[0].pos[3];
+    if (flat) {
+        if (sf->aa_3d && !g_state.depth_test) aa_run(sf);
+        return;
+    }
+    if (!g_state.depth_test) return;
+    x0 = (int)floorf(g_vp_nat.TopLeftX); x1 = (int)ceilf(g_vp_nat.TopLeftX + g_vp_nat.Width);
+    y0 = (int)floorf(g_vp_nat.TopLeftY); y1 = (int)ceilf(g_vp_nat.TopLeftY + g_vp_nat.Height);
+    if (x0 < g_rc_nat.left) x0 = g_rc_nat.left;
+    if (y0 < g_rc_nat.top) y0 = g_rc_nat.top;
+    if (x1 > g_rc_nat.right) x1 = g_rc_nat.right;
+    if (y1 > g_rc_nat.bottom) y1 = g_rc_nat.bottom;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > sf->w) x1 = sf->w;
+    if (y1 > sf->h) y1 = sf->h;
+    if (x1 <= x0 || y1 <= y0) return;
+    if (!sf->aa_3d) {
+        sf->aa_3d = 1;
+        sf->aa_x0 = x0; sf->aa_y0 = y0; sf->aa_x1 = x1; sf->aa_y1 = y1;
+        return;
+    }
+    if (x0 < sf->aa_x0) sf->aa_x0 = x0;
+    if (y0 < sf->aa_y0) sf->aa_y0 = y0;
+    if (x1 > sf->aa_x1) sf->aa_x1 = x1;
+    if (y1 > sf->aa_y1) sf->aa_y1 = y1;
+}
+
+void hw_set_antialias(int on)
+{
+    hw_lock_enter();
+    if (g_ready) pend_flush();
+    g_aa = on != 0;
+    hw_lock_leave();
+}
+
+int hw_antialias(void) { return g_aa; }
+
 /* Gesammelte Dreiecke mit einem Draw zeichnen (Ringpuffer: anhaengen mit
  * NO_OVERWRITE, bei vollem Puffer DISCARD und von vorn). */
 static void pend_flush(void)
@@ -4395,6 +4563,7 @@ static void pend_flush(void)
     ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 1, &g_vb, &stride, &offset);
     ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     hires = hr_active();
+    if (hires) aa_batch(g_cur_surf, src, n);
     base = g_vb_pos;
     if (!layered) nl = 1;
     /* Erst alle Schichten nativ, dann (M17) alle in interner Aufloesung:

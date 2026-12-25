@@ -158,13 +158,15 @@ static void write_default_config(const char *path) {
           "# Fenstergroesse als Vielfaches der nativen Groesse, Vollbild 0/1.\n"
           "window_scale = 2\n"
           "fullscreen = 0\n"
-          "# Interne Aufloesung des Hardware-Renderers (1..4, auch --scale N).\n"
+          "# Interne Aufloesung des Hardware-Renderers (1..10, auch --scale N).\n"
           "scale = 1\n"
           "# Texturfilter fuer die Anzeige in interner Aufloesung (ab scale = 2):\n"
           "# none, linear, xbrz, sharp oder net (auch --texture-filter). net zeichnet\n"
           "# Schrift und Bilder einmal vierfach neu. Nur die Anzeige,\n"
           "# das Spiel sieht weiter das native Bild.\n"
           "texture_filter = sharp\n"
+          "# Raender der 3D-Grafik glaetten, 0/1 (ab scale = 2).\n"
+          "antialias = 1\n"
           "# Fluessigere Bewegung durch berechnete Zwischenbilder: 0 = aus,\n"
           "# 60 oder 120 Bilder/s (ab scale = 2; etwas mehr Verzoegerung).\n"
           "smooth = 0\n"
@@ -381,7 +383,7 @@ static void load_config(void) {
                 g_fps_ini = (atoi(val) != 0);
             } else if (ieq(section, "display") && ieq(key, "scale")) {
                 int v = atoi(val);
-                if (v >= 1 && v <= 4) g_scale_ini = v;
+                if (v >= 1) g_scale_ini = v;     /* Obergrenze: hw_set_scale */
             }
         }
     }

@@ -22,7 +22,7 @@ static const Txt k_tabs[TAB_N] = {
 };
 
 enum {
-    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_SMOOTH, R_FPS,
+    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_AA, R_SMOOTH, R_FPS,
     R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
     R_VOLUME, R_LANG, R_PAD, R_PLAYER,
     R_ONLINE, R_ROOM, R_NEWROOM, R_SERVER, R_STATE, R_N
@@ -35,9 +35,11 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
     { TAB_VIEW, { L"Anordnung", L"Screen layout" },
       { L"Lage der beiden Bildschirme", L"Where the two screens are placed" } },
     { TAB_VIEW, { L"Aufl\u00f6sung", L"Resolution" },
-      { L"H\u00f6her = sch\u00e4rfere 3D-Grafik", L"Higher = sharper 3D graphics" } },
+      { L"H\u00f6her = sch\u00e4rfer; braucht mehr Leistung", L"Higher = sharper, but more demanding" } },
     { TAB_VIEW, { L"Texturfilter", L"Texture filter" },
       { L"Neu gezeichnet: klarste Schrift (ab 2x)", L"Redrawn: crispest text (from 2x)" } },
+    { TAB_VIEW, { L"Kantengl\u00e4ttung", L"Anti-aliasing" },
+      { L"Glattere 3D-R\u00e4nder; Schrift bleibt scharf", L"Smoother 3D edges; text stays crisp" } },
     { TAB_VIEW, { L"Fl\u00fcssige Bewegung", L"Smooth motion" },
       { L"Zwischenbilder; etwas mehr Verz\u00f6gerung", L"In-between frames; slightly more delay" } },
     { TAB_VIEW, { L"Bildrate anzeigen", L"Show frame rate" },
@@ -172,7 +174,7 @@ static int row_id(int idx)
 static int row_enabled(int id)
 {
     if (id == R_RES || id == R_SMOOTH) return hwp_active();
-    if (id == R_FILTER) return hwp_active() && hw_scale() > 1;
+    if (id == R_FILTER || id == R_AA) return hwp_active() && hw_scale() > 1;
     if (id == R_SIZE) return !win_fullscreen();
     if (id == R_STATE) return 0;
     if (id >= R_PIP_SIZE && id <= R_PIP_AUTO) return win_layout() == WIN_LAYOUT_PIP;
@@ -225,6 +227,7 @@ static void row_value(int id, wchar_t *out, size_t n)
                                    : f == HW_TEXFILTER_XBRZ ? L"xBRZ" : f == HW_TEXFILTER_NET ? tr(&k_net_filter) : tr(&k_sharp));
             break;
         }
+        case R_AA: swprintf(out, n, L"%ls", tr(hw_antialias() ? &k_on : &k_off)); break;
         case R_SMOOTH:
             if (hw_interp() == 0) swprintf(out, n, L"%ls", tr(&k_off));
             else swprintf(out, n, L"%d FPS", hw_interp() > 1 ? 120 : 60);
@@ -395,7 +398,7 @@ static void row_step(int id, int dir)
         case R_PIP_ALPHA: pip.opacity += 10 * dir; win_set_pip(pip); break;
         case R_PIP_AUTO: pip.autobig = !pip.autobig; win_set_pip(pip); break;
         case R_RES:
-            i = (hw_scale() - 1 + dir + 4) % 4 + 1;
+            i = (hw_scale() - 1 + dir + HW_SCALE_MAX) % HW_SCALE_MAX + 1;
             hwp_set_scale(i);
             snprintf(v, sizeof(v), "%d", hw_scale());
             win_config_set("display", "scale", v);
@@ -404,6 +407,10 @@ static void row_step(int id, int dir)
             i = (hw_texture_filter() + dir + 5) % 5;
             hw_set_texture_filter(i);
             win_config_set("display", "texture_filter", hw_texture_filter_name(i));
+            break;
+        case R_AA:
+            hw_set_antialias(!hw_antialias());
+            win_config_set("display", "antialias", hw_antialias() ? "1" : "0");
             break;
         case R_SMOOTH: {
             static const int mids[3] = { 0, 1, 3 };
@@ -743,7 +750,7 @@ const uint8_t *opt_image(unsigned *serial)
                       win_pip().pos, win_pip().margin, win_pip().opacity, win_pip().autobig);
         snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d %d %d %d %d %d", w, h,
                  win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter(),
-                 win_fps_overlay() * 8 + hw_interp(), host_audio_volume(), g_lang, win_gamepad());
+                 hw_antialias() * 16 + win_fps_overlay() * 8 + hw_interp(), host_audio_volume(), g_lang, win_gamepad());
         if (g_tab == TAB_ONLINE) {
             int members = 0, s = online_relay() != NULL ? (int)relay_state(online_relay(), NULL, &members) : 0;
             n = (int)strlen(key);

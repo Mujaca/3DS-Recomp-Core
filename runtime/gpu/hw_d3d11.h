@@ -299,7 +299,8 @@ void hw_submit_stats(unsigned long long *batches, unsigned long long *submits);
 /* ---- M17: interne Aufloesung und Anzeige auf der GPU -------------------
  * Gastsichtbare Ergebnisse (Rueckschreiben, Transfers) bleiben nativ und
  * unveraendert; die interne Aufloesung betrifft nur die Anzeige.
- * hw_set_scale vor dem ersten Draw aufrufen (1..4, Standard 1). */
+ * hw_set_scale vor dem ersten Draw aufrufen (1..HW_SCALE_MAX, Standard 1). */
+#define HW_SCALE_MAX 10
 void hw_set_scale(int s);
 int hw_scale(void);
 /* Zwischenbilder: n (0, 1 oder 3) zusaetzliche Bilder zwischen dem vorigen
@@ -309,6 +310,10 @@ int hw_scale(void);
 #define HW_INTERP_MAX 3
 void hw_set_interp(int n);
 int hw_interp(void);
+/* Kantenglaettung des raeumlich Gezeichneten in interner Aufloesung (Skala
+ * > 1); Schrift und Symbole bleiben unberuehrt. Nur Anzeige. */
+void hw_set_antialias(int on);
+int hw_antialias(void);
 /* Diagnose (HLE_GXSTAT): Summen in us seit Start - Warten auf hw_lock
  * (Bildausgabe haelt die Sperre) und auf das Ruecklesen von der GPU (Map). */
 void hw_diag_waits(unsigned long long *lock_us, unsigned long long *readback_us);

@@ -46,11 +46,19 @@ static const char *k_hlsl_present =
     "  return o;\n"
     "}\n"
     /* m.x: 0 = Kanvas abtasten (Fenster), Deckkraft m.y, m.z x m.z Proben je
-       Pixel (starkes Verkleinern: sonst fallen Zeilen aus), 4 = Farbe src, 1 = Anzeigeflaeche (gedreht,
+       Pixel (Verkleinern: sonst zaehlen Zeilen ungleich), 5 = ebenso, aber
+       vergroessern: Texel bleiben scharf, nur Fensterpixel auf einer
+       Texelgrenze mischen nach Flaeche (gerade Faktoren: wie naechster
+       Nachbar), 4 = Farbe src, 1 = Anzeigeflaeche (gedreht,
        m.y = rows*s, Ursprung m.zw), 2 = natives CPU-Bild (m.y = s) */
     "float4 QuadPS(V i) : SV_Target {\n"
     "  if (m.x == 3u) return tsrc.Sample(samp, i.uv);\n"
     "  if (m.x == 4u) return src;\n"
+    "  if (m.x == 5u) {\n"
+    "    float2 n; tsrc.GetDimensions(n.x, n.y);\n"
+    "    float2 t = i.uv * n, g = floor(t + 0.5), r = 1.0 / (float2(ddx(i.uv.x), ddy(i.uv.y)) * n);\n"
+    "    return float4(tsrc.SampleLevel(samp, (g + clamp((t - g) * r, -0.5, 0.5)) / n, 0).rgb, asfloat(m.y));\n"
+    "  }\n"
     "  if (m.x == 0u) {\n"
     "    float2 d = float2(ddx(i.uv.x), ddy(i.uv.y)) / m.z; float3 c = 0;\n"
     "    [loop] for (uint k = 0; k < m.z * m.z; k++)\n"
@@ -759,24 +767,21 @@ int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
         int src_x = views[k].src_x, src_y = views[k].src_y;
         int src_w = views[k].src_w, src_h = views[k].src_h;
         if (src_w <= 0 || src_h <= 0) continue;
-        /* Vergroessern: naechster Nachbar (wie bisher per GDI), Verkleinern
-           gegenueber der internen Aufloesung: linear. */
         double ratio = (double)dst_w / ((double)src_w * g_s);
-        ID3D11SamplerState *smp = ratio < 1.0 ? g_samp_lin : g_samp_point;
         memset(&cb, 0, sizeof(cb));
         ndc_rect(cb.dst, dst_x, dst_y, dst_w, dst_h, cw, ch);
         cb.src[0] = (float)src_x / (float)g_cw;
         cb.src[1] = (float)src_y / (float)g_ch;
         cb.src[2] = (float)(src_x + src_w) / (float)g_cw;
         cb.src[3] = (float)(src_y + src_h) / (float)g_ch;
-        cb.m[0] = 0u;
+        cb.m[0] = ratio < 1.0 ? 0u : 5u;
         memcpy(&cb.m[1], &views[k].alpha, sizeof(float));
         cb.m[2] = 1u;
-        while (cb.m[2] < 8u && ratio * cb.m[2] < 0.5) cb.m[2]++;
+        while (cb.m[2] < 8u && ratio * cb.m[2] < 1.0) cb.m[2]++;
         ID3D11DeviceContext_OMSetBlendState(g_dc, views[k].alpha < 1.0f ? g_bs_alpha : g_bs,
                                             NULL, 0xFFFFFFFFu);
         set_cb(&cb);
-        ID3D11DeviceContext_PSSetSamplers(g_dc, 0, 1, &smp);
+        ID3D11DeviceContext_PSSetSamplers(g_dc, 0, 1, &g_samp_lin);
         ID3D11DeviceContext_PSSetShaderResources(g_dc, 0, 1, &g_canvas_srv);
         ID3D11DeviceContext_Draw(g_dc, 4, 0);
         if (views[k].frame) {

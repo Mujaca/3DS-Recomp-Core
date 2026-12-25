@@ -2295,6 +2295,72 @@ static void test_blend_edges(ArmCpu *c)
     hw_set_scale(1);
 }
 
+/* Kantenglaettung: ein perspektivisches Dreieck mit Tiefentest bekommt weiche
+ * Raender, ein flaches Quad danach bleibt hart, der Gast merkt nichts. */
+static void aa_scene(ArmCpu *c, int aa, int scale, unsigned char *hd, int cap, unsigned char *guest)
+{
+    HwVertex t[3], q[6];
+    HwDrawState st;
+    int pass, i, w = 0, h = 0;
+    static const float xy[3][2] = { { 0.0f, 0.0f }, { 16.0f, 5.0f }, { 0.0f, 13.0f } };
+    hw_set_antialias(aa);
+    hw_set_scale(scale);
+    hw_set_texture_filter(HW_TEXFILTER_NONE);
+    for (pass = 0; pass < 2; pass++) {
+        hw_invalidate_guest();
+        memset(c->mem + FB, 0, 16 * 16 * 4);
+        hw_test_state(&st, c, FB, 0xFF00FF00u);
+        st.depth_test = 1;
+        st.depth_func = 1u;
+        hw_begin_draw(&st);
+        memset(t, 0, sizeof(t));
+        for (i = 0; i < 3; i++) {
+            float pw = 1.0f + 0.5f * (float)i;
+            t[i].pos[0] = (xy[i][0] / 8.0f - 1.0f) * pw;
+            t[i].pos[1] = (xy[i][1] / 8.0f - 1.0f) * pw;
+            t[i].pos[3] = pw;
+            t[i].color[0] = t[i].color[1] = t[i].color[2] = t[i].color[3] = 1.0f;
+        }
+        hw_triangles(t, 3);
+        hw_test_state(&st, c, FB, 0xFF0000FFu);
+        hw_begin_draw(&st);
+        edge_quad(q, 9.0f, 9.0f, 15.0f, 15.0f);
+        hw_triangles(q, 6);
+        hw_flush_to_guest();
+        if (pass) memcpy(guest, c->mem + FB, 16 * 16 * 4);
+        hw_display_transfer(c->mem + FB, c->mem + TF_DISP, (16u << 16) | 16u,
+                            (16u << 16) | 16u, 0u, 16u * 16u * 4u);
+    }
+    check(hw_surface_read(c->mem + FB, hd, cap, &w, &h) && w == 16 * scale && h == 16 * scale,
+          scale == 4 ? "Kantenglaettung: Flaeche in 4x" : "Kantenglaettung: Flaeche in 10x");
+}
+
+static void test_antialias(ArmCpu *c)
+{
+    static unsigned char a[160 * 160 * 4], b[160 * 160 * 4], g0[1024], g1[1024];
+    static const int scales[2] = { 4, HW_SCALE_MAX };
+    int k, i;
+    for (k = 0; k < 2; k++) {
+        int n = 16 * scales[k], soft0 = 0, soft1 = 0, red = 0, moved = 0;
+        aa_scene(c, 0, scales[k], a, (int)sizeof(a), g0);
+        aa_scene(c, 1, scales[k], b, (int)sizeof(b), g1);
+        for (i = 0; i < n * n; i++) {
+            const unsigned char *p = a + i * 4, *q = b + i * 4;
+            if (p[1] > 8 && p[1] < 247) soft0++;
+            if (q[1] > 8 && q[1] < 247) soft1++;
+            if (p[0] == 255) { red++; moved += memcmp(p, q, 4) != 0; }
+            else moved += q[0] != 0;
+        }
+        printf("     %dx: weiche Randpixel %d -> %d, flaches Quad %d Pixel, %d veraendert\n",
+               scales[k], soft0, soft1, red, moved);
+        check(soft0 == 0 && soft1 > n && soft1 < n * 6, "Kantenglaettung: schraege Raender weich");
+        check(red == 36 * scales[k] * scales[k] && moved == 0, "Kantenglaettung: flache Anzeigen unberuehrt");
+        check(memcmp(g0, g1, sizeof(g0)) == 0, "Kantenglaettung: Gastbild bitgleich");
+    }
+    hw_set_antialias(0);
+    hw_set_scale(1);
+}
+
 static void test_texture_filter(ArmCpu *c)
 {
     static unsigned char g1[1024], g4n[1024], g4x[1024], g4l[1024], g4s[1024];
@@ -3094,6 +3160,7 @@ int main(int argc, char **argv) {
     }
 
     test_blend_edges(&c);
+    test_antialias(&c);
     test_texture_filter(&c);
     test_async();
     test_async_gpu();
