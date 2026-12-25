@@ -30,6 +30,10 @@ typedef struct {
     float quat[4];   /* QUATERNION (Fragment-Lighting, unnormiert) */
     float view[3];   /* VIEW (Fragment-Lighting) */
     float tc0_w;     /* TEXCOORD0_W */
+    /* Zwischenbilder (hw_set_interp): Lage und Texturkoordinaten 0/1 im
+     * vorigen Bild; ohne Gegenstueck dieselben Werte wie oben. */
+    float prev[4];
+    float puv[2][2];
 } HwVertex;
 
 /* Fragment-Lighting je Lichtquelle (Werte exakt wie LightSlot in gpu.c,
@@ -202,6 +206,11 @@ int hw_continue_draw(unsigned serial);
 
 /* n Dreiecke (n Vielfaches von 3). Rueckgabe 0 bei Fehler. */
 int hw_triangles(const HwVertex *v, int n);
+/* Zwischenbilder: ein Dreieck nur fuer diese (ungeschnitten, w darf auch
+ * negativ sein); die am Bildrand geschnittenen Stuecke derselben Flaeche
+ * tragen dafuer prev[3] = HW_MID_SKIP und fehlen dort. */
+#define HW_MID_SKIP (-1e30f)
+void hw_triangle_mid(const HwVertex v[3]);
 
 /* Farb-/Tiefenpuffer ins Gast-VRAM schreiben (nur wenn seit dem letzten
  * Schreiben wirklich GPU-Ergebnisse ausstehen); synchron, wartet auf die GPU
@@ -293,6 +302,13 @@ void hw_submit_stats(unsigned long long *batches, unsigned long long *submits);
  * hw_set_scale vor dem ersten Draw aufrufen (1..4, Standard 1). */
 void hw_set_scale(int s);
 int hw_scale(void);
+/* Zwischenbilder: n (0, 1 oder 3) zusaetzliche Bilder zwischen dem vorigen
+ * und dem neuen Spielbild, je Bild ein weiterer Durchgang in interner
+ * Aufloesung mit Ecken auf dem Weg von prev nach pos. Nur Anzeige und nur
+ * bei Skala > 1; das native Ergebnis im Gast bleibt bitgleich. */
+#define HW_INTERP_MAX 3
+void hw_set_interp(int n);
+int hw_interp(void);
 /* Diagnose (HLE_GXSTAT): Summen in us seit Start - Warten auf hw_lock
  * (Bildausgabe haelt die Sperre) und auf das Ruecklesen von der GPU (Map). */
 void hw_diag_waits(unsigned long long *lock_us, unsigned long long *readback_us);
@@ -303,6 +319,7 @@ void hw_diag_waits(unsigned long long *lock_us, unsigned long long *readback_us)
 #define HW_TEXFILTER_NONE   0
 #define HW_TEXFILTER_LINEAR 1
 #define HW_TEXFILTER_XBRZ   2
+#define HW_TEXFILTER_NET     4   /* neu gezeichnet (hw_upscale.h), sonst wie sharp */
 #define HW_TEXFILTER_SHARP  3
 void hw_set_texture_filter(int mode);
 int hw_texture_filter(void);
@@ -351,6 +368,9 @@ void *hw_d3d_device(void);
 void *hw_d3d_context(void);
 void *hw_display_lookup(const unsigned char *ptr, uint32_t stride, uint32_t fmt,
                         int columns, int rows, int *tex_w, int *tex_h);
+/* Zwischenbild j (0..n-1) zu einer von hw_display_lookup gelieferten Flaeche
+ * (NULL = keines) und deren Inhaltsnummer (aendert sich mit jedem Bild). */
+void *hw_display_mid(void *srv, int j, unsigned long long *serial);
 void hw_display_stats(unsigned long long *gpu, unsigned long long *cpu);
 /* HLSL uebersetzen (ID3DBlob* oder NULL). */
 void *hw_compile_shader(const char *src, const char *entry, const char *profile);

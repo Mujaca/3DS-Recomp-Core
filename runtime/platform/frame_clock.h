@@ -161,6 +161,21 @@ static inline void frame_clock_wait(FrameClock *c) {
     }
 }
 
+/* Wartet bis zur Haelfte der laufenden VBlank-Periode (Zwischenbilder), ohne
+ * den Takt weiterzuzaehlen. */
+static inline void frame_clock_wait_half(FrameClock *c) {
+    uint64_t target, now;
+    LARGE_INTEGER due;
+    if (!c->started || c->timer == NULL) return;
+    target = frame_clock_target_qpc(c->anchor, c->frame, c->freq) +
+             frame_clock_period_qpc(c->freq) / 2u;
+    now = frame_clock_now_qpc();
+    if (now >= target || target - now > c->freq / 50u) return;
+    due.QuadPart = -(LONGLONG)((target - now) * 10000000ull / c->freq) - 1;
+    if (SetWaitableTimer(c->timer, &due, 0, NULL, NULL, FALSE))
+        WaitForSingleObject(c->timer, INFINITE);
+}
+
 static inline void frame_clock_stop(FrameClock *c) {
     if (c->timer != NULL) {
         CloseHandle(c->timer);

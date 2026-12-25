@@ -45,6 +45,14 @@ void hwp_shutdown(void);
 int hwp_frame(const unsigned char *mem, size_t mem_size, const HwpScreen scr[2],
               const uint8_t *rgb, int need_gpu);
 
+/* Zwischenbilder (hw_set_interp): der naechste hwp_frame zeigt Teil sub von
+ * nsub des laufenden VBlank. Welches Zwischenbild das ist, ergibt sich aus
+ * dem Abstand der letzten beiden Spielbilder je Bildschirm; ein Spielbild
+ * erscheint dadurch eine halbe (n = 1) bzw. Viertel-Bildlaenge spaeter. */
+void hwp_set_sub(int sub, int nsub);
+/* Gezeigte verschiedene Bilder des oberen Bildschirms seit Start. */
+unsigned long long hwp_shown(void);
+
 /* Ausschnitte (src_*, native Kanvaspixel) in die Rechtecke dst_* des
  * Fensters hwnd (Clientgroesse cw x ch) zeichnen, Rest schwarz, optional
  * Statuszeilen (GDI), dann Present. Rueckgabe 0 = nicht moeglich (der

@@ -161,9 +161,13 @@ static void write_default_config(const char *path) {
           "# Interne Aufloesung des Hardware-Renderers (1..4, auch --scale N).\n"
           "scale = 1\n"
           "# Texturfilter fuer die Anzeige in interner Aufloesung (ab scale = 2):\n"
-          "# none, linear, xbrz oder sharp (auch --texture-filter). Nur die Anzeige,\n"
+          "# none, linear, xbrz, sharp oder net (auch --texture-filter). net zeichnet\n"
+          "# Schrift und Bilder einmal vierfach neu. Nur die Anzeige,\n"
           "# das Spiel sieht weiter das native Bild.\n"
           "texture_filter = sharp\n"
+          "# Fluessigere Bewegung durch berechnete Zwischenbilder: 0 = aus,\n"
+          "# 60 oder 120 Bilder/s (ab scale = 2; etwas mehr Verzoegerung).\n"
+          "smooth = 0\n"
           "\n"
           "[debug]\n"
           "# 1 = Diagnosezeilen im Fenster und fps/Gast-Frames in der Titelzeile\n"
@@ -1290,6 +1294,15 @@ int win_open(int width, int height, const char *title) {
     g_opened = 1;
     if (g_full_ini && !g_no_activate) win_set_fullscreen(1);
     return 1;
+}
+
+/* Zwischenbild ausserhalb des Takts von win_pump zeigen. */
+void win_redraw(void) {
+    int i;
+    for (i = 0; i < g_npanes; i++) {
+        InvalidateRect(g_pane[i].hwnd, NULL, FALSE);
+        UpdateWindow(g_pane[i].hwnd);
+    }
 }
 
 int win_pump(void) {

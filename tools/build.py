@@ -30,7 +30,7 @@ SOURCES = [
     "main.c", "cpu/arm_cpu.c", "cpu/arm_trace.c", "cpu/arm_hooks.c",
     "kernel/hle.c", "kernel/fs_archive.c", "kernel/romfs_overlay.c",
     "modding/lua_host.c", "modding/mod_hooks.c",
-    "gpu/gpu.c", "gpu/hw_d3d11.c", "gpu/hw_present.c", "gpu/imgc.c",
+    "gpu/gpu.c", "gpu/hw_d3d11.c", "gpu/hw_present.c", "gpu/hw_upscale.c", "gpu/imgc.c",
     "audio/audio_codec.c", "audio/dsp_hle.c", "audio/host_output.c",
     "platform/window.c", "platform/options_menu.c", "platform/menu_paint.c", "platform/online.c",
     "platform/logtee.c", "net/uds_net.c", "net/relay.c", "workarounds.c",

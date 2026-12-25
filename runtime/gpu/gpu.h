@@ -71,6 +71,8 @@ void gpu_pica_display_transfer_buf(const uint8_t *s, uint64_t s_avail, uint8_t *
    Ausgangs-Mapping (POSITION/COLOR/TEXCOORD0). */
 float gpu_pica_vs_uniform(int index, int comp);
 int gpu_pica_vs_active(void);
+/* Zwischenbilder (hw_set_interp): Draws mit/ohne Gegenstueck im vorigen Bild. */
+void gpu_pica_interp_stats(unsigned long long *hit, unsigned long long *miss);
 int gpu_pica_last_vertex(float *pos, float *color, float *uv);
 
 /* Texturzustand fuer Textureinheit 0 aus dem Engine-Texturobjekt setzen. */

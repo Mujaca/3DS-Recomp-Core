@@ -42,6 +42,7 @@
  */
 #define COBJMACROS
 #include "hw_d3d11.h"
+#include "hw_upscale.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -100,6 +101,15 @@ static ID3D11DeviceContext *g_ctx;
 static ID3D11VertexShader *g_vs;
 static ID3D11PixelShader *g_ps;
 static ID3D11InputLayout *g_layout;
+/* Zwischenbilder (hw_set_interp): eigener Vertex-Shader mit der Lage im
+ * vorigen Bild, Anteil in g_mid_cb. */
+static ID3D11VertexShader *g_vs_mid;
+static ID3D11InputLayout *g_layout_mid;
+static ID3D11Buffer *g_mid_cb[HW_INTERP_MAX];
+static int g_mid_n, g_mid_cb_n = -1;
+#define HW_MIDX_CAP 6144
+static HwVertex g_midx[HW_MIDX_CAP];    /* hw_triangle_mid, Teil des Batches */
+static int g_midx_n;
 static ID3D11Buffer *g_cb;
 static ID3D11Buffer *g_lcb;                 /* Lighting-Constant-Buffer (b1) */
 static ID3D11Buffer *g_lut_buf;             /* 24 x 256 float2 (t4) */
@@ -270,6 +280,8 @@ typedef struct {
      * DisplayTransfer (Fenster B in tex_overlay). */
     unsigned long long ov_id, ov_ver, ov_id2, ov_ver2;
     int force_full;
+    uint64_t up_hash;           /* Texturfilter NET: Inhalt der letzten Anfrage */
+    uint32_t up_list;           /* ... und seit wann er unveraendert ist */
 } HwTexSlot;
 
 /* Muss alle Texturen eines Bildes fassen, sonst dekodiert jedes Bild alles
@@ -286,6 +298,7 @@ static uint32_t tex_key(uint32_t offset, uint32_t fmt, uint32_t w, uint32_t h, u
     uint32_t k = (offset >> 3) * 2654435761u ^ fmt * 0x9E3779B1u ^ (w << 16 | h) ^ bytes * 31u;
     return k ? k : 1u;
 }
+static ID3D11ShaderResourceView *g_up_srv[3];  /* vierfaches Bild je Einheit (NET) */
 static int g_texbind[3] = { -1, -1, -1 };   /* Cache-Index je Einheit */
 static unsigned long long g_tex_cache_bytes;
 static uint32_t g_tex_clock;                /* LRU-Zeitstempel */
@@ -354,6 +367,9 @@ static int g_filt_cb_mode = -1;
 static ID3D11PixelShader *g_ps_filt;
 static ID3D11GeometryShader *g_gs_filt;
 static ID3D11Buffer *g_filt_cb;
+/* Texturfilter NET: Bitmaske der Einheiten mit vierfachem Bild, Sampler */
+static ID3D11Buffer *g_up_cb[8];
+static ID3D11SamplerState *g_up_smp;
 
 typedef struct {
     int valid;
@@ -376,6 +392,13 @@ typedef struct {
      * interne Kopie veraltet. */
     int shown, hr_skipped;
     unsigned long long last_use;
+    /* Zwischenbilder: gleiche Groesse wie ctex/dtex; mid_n = angelegt und
+     * auf demselben Stand mitgefuehrt. */
+    ID3D11Texture2D *mctex[HW_INTERP_MAX], *mdtex[HW_INTERP_MAX];
+    ID3D11RenderTargetView *mrtv[HW_INTERP_MAX];
+    ID3D11ShaderResourceView *msrv[HW_INTERP_MAX];
+    ID3D11DepthStencilView *mdsv[HW_INTERP_MAX];
+    int mid_n;
     /* Arbeitspaket 10: chash/dhash werden erst gebildet, wenn das
      * veroeffentlichte Ergebnis (HwPub-Id) im Gast steht. */
     unsigned long long cpend, dpend;
@@ -405,6 +428,11 @@ typedef struct {
     int tw, th;
     uint64_t hash;
     unsigned long long last_use;
+    /* Zwischenbilder zu diesem Bild */
+    ID3D11Texture2D *mtex[HW_INTERP_MAX];
+    ID3D11RenderTargetView *mrtv[HW_INTERP_MAX];
+    ID3D11ShaderResourceView *msrv[HW_INTERP_MAX];
+    int mid_n;
     /* Folgeschritt Arbeitspaket 10: Id des verzoegerten DisplayTransfers
      * (HwPub), solange er lebt, gilt die Flaeche ohne Hash (die Gastbytes
      * entstehen erst beim Zugriff); danach bildet pub_post den Hash. */
@@ -455,6 +483,7 @@ static unsigned char *gv(const unsigned char *p)
         return g_gm_alias + (p - g_gm_base);
     return (unsigned char *)p;
 }
+static int tex_alpha_is_opacity(const HwDrawState *st, int u);
 static void surf_release_all(void);
 static void hr_bind(int hires);
 static int hr_active(void);
@@ -614,6 +643,22 @@ static const char *k_hlsl =
     "  o.quat = i.quat; o.vt = i.vt;\n"
     "  return o;\n"
     "}\n"
+    "#ifdef HW_MIDVS\n"
+    "struct VSInMid { float4 pos : POSITION; float4 col : COLOR0;\n"
+    "              float2 uv0 : TEXCOORD0; float2 uv1 : TEXCOORD1; float2 uv2 : TEXCOORD2;\n"
+    "              float4 quat : TEXCOORD3; float4 vt : TEXCOORD4;\n"
+    "              float4 prev : TEXCOORD5; float4 puv : TEXCOORD6; };\n"
+    "cbuffer MidCB : register(b3) { float4 k_mid; };\n"
+    /* pos + (prev - pos) * Rest: Unbewegtes ergibt exakt pos. */
+    "VSOut VSMid(VSInMid i) {\n"
+    "  VSIn a;\n"
+    "  a.pos = i.prev.w < -1e29 ? float4(0, 0, 0, -1) : i.pos + (i.prev - i.pos) * k_mid.x;\n"
+    "  a.col = i.col; a.uv2 = i.uv2; a.quat = i.quat; a.vt = i.vt;\n"
+    "  a.uv0 = i.uv0 + (i.puv.xy - i.uv0) * k_mid.x;\n"
+    "  a.uv1 = i.uv1 + (i.puv.zw - i.uv1) * k_mid.x;\n"
+    "  return VSMain(a);\n"
+    "}\n"
+    "#endif\n"
     "bool pica_cmp(uint fn, uint a, uint b) {\n"
     "  if (fn == 0) return false;\n"
     "  if (fn == 1) return true;\n"
@@ -709,6 +754,11 @@ static const char *k_hlsl =
        native Durchgang bleibt also bitgleich (gleicher Bytecode). */
     "#ifdef HW_TEXFILTER\n"
     "cbuffer FiltCB : register(b2) { uint4 f_cfg; };\n"
+    "cbuffer UpCB : register(b4) { uint4 f_up; };\n"
+    "Texture2D up0 : register(t5);\n"
+    "Texture2D up1 : register(t6);\n"
+    "Texture2D up2 : register(t7);\n"
+    "SamplerState smp_up : register(s0);\n"
     "struct PSIn { float4 pos : SV_Position; float4 col : COLOR0;\n"
     "              float2 uv0 : TEXCOORD0; float2 uv1 : TEXCOORD1; float2 uv2 : TEXCOORD2;\n"
     "              float4 quat : TEXCOORD3; float4 vt : TEXCOORD4;\n"
@@ -983,6 +1033,26 @@ static const char *k_hlsl =
     "  float3 col = lerp(e.rgb / ft_w(e.a), sm, ft_m * saturate(4.0 * d.a / nn.x));\n"
     "  return float4(clamp(col, cn, cx) * ft_w(e.a), e.a);\n"
     "}\n"
+    /* Vierfaches Bild (hw_upscale.c), trilinear: Stufe 0 bei 4 Pixeln je
+       Texel, 2 bei einem. Wiederholt die Textur, uebernimmt das der Sampler,
+       sonst bleibt die Lage eine halbe Pixelbreite der groeberen Stufe
+       innerhalb des gezeigten Ausschnitts. */
+    "float2 ft_uplim(uint wm, float v, float n, float lo, float hi, bool cl, float e) {\n"
+    "  if (cl) v = clamp(v, lo + e, max(hi - e, lo + e));\n"
+    "  if (wm == 2u) return v;\n"
+    "  if (wm == 3u) { v = fmod(v, 2.0 * n); if (v < 0.0) v += 2.0 * n; if (v > n) v = 2.0 * n - v; }\n"
+    "  return clamp(v, e, n - e);\n"
+    "}\n"
+    "float4 ft_net(uint unit, float2 p, float rho, float2 sz, int4 rc, uint fl) {\n"
+    "  float l = clamp(log2(max(rho * 4.0, 1.0)), 0.0, 2.0);\n"
+    "  float e = 0.125 * exp2(ceil(l));\n"
+    "  p.x = ft_uplim(k_tex0[unit].z, p.x, sz.x, (float)rc.x, (float)rc.z + 1.0, (fl & 1u) != 0u, e).x;\n"
+    "  p.y = ft_uplim(k_tex0[unit].w, p.y, sz.y, (float)rc.y, (float)rc.w + 1.0, (fl & 2u) != 0u, e).x;\n"
+    "  float2 q = float2(p.x / sz.x, 1.0 - p.y / sz.y);\n"
+    "  if (unit == 0u) return up0.SampleLevel(smp_up, q, l);\n"
+    "  if (unit == 1u) return up1.SampleLevel(smp_up, q, l);\n"
+    "  return up2.SampleLevel(smp_up, q, l);\n"
+    "}\n"
     /* Gefiltertes Sampling: nur 2D-Texturen, nur wenn ein Texel groesser
        als ein Ausgabepixel ist (Vergroesserung, rho < 1). Filter nach
        f_cfg.x (1 linear, 2 xbrz, 3 sharp). Ausnahme: vergroessert das Spiel die
@@ -1007,11 +1077,13 @@ static const char *k_hlsl =
        beide Seiten aus (linear kostete sonst so viel wie xbrz). */
     "  [branch] if (!use) return sample_unit(unit, uv);\n"
     "  uint fl = (rfl >> (2u * unit)) & 3u;\n"
+    "  [branch] if ((f_up.x >> unit) & 1u)\n"
+    "    return (uint4)round(saturate(ft_net(unit, p, rho, sz, rc, fl)) * 255.0);\n"
     "  ft_m = (float)c2.z;\n"
     "  float4 r;\n"
     "  [branch] if ((c2.y != 0u && rho * (float)f_cfg.y < 0.99) || f_cfg.x == 1u)\n"
     "    r = ft_linear(unit, p, w, h, rc, fl);\n"
-    "  else [branch] if (f_cfg.x == 3u) r = ft_sharp(unit, p, rho, w, h, rc, fl);\n"
+    "  else [branch] if (f_cfg.x >= 3u) r = ft_sharp(unit, p, rho, w, h, rc, fl);\n"
     "  else r = ft_xbrz(unit, p, rho, w, h, rc, fl);\n"
     "  float3 rgb = r.rgb / ft_w(r.a);\n"
     "  return (uint4)round(saturate(float4(rgb, r.a)) * 255.0);\n"
@@ -2185,6 +2257,30 @@ static int init_pipeline(void) {
     }
     ID3D10Blob_Release(vsb);
     ID3D10Blob_Release(psb);
+    {
+        static const D3D_SHADER_MACRO defs[2] = { { "HW_MIDVS", "1" }, { NULL, NULL } };
+        D3D11_INPUT_ELEMENT_DESC em[9];
+        memcpy(em, elems, 7 * sizeof(em[0]));
+        em[7] = em[8] = em[6];
+        em[7].SemanticIndex = 5;
+        em[7].AlignedByteOffset = 88;           /* prev */
+        em[8].SemanticIndex = 6;
+        em[8].AlignedByteOffset = 104;          /* puv */
+        vsb = NULL;
+        err = NULL;
+        hr = g_pfn_d3d_compile(k_hlsl, strlen(k_hlsl), "pica_hw_mid", defs, NULL, "VSMid",
+                               "vs_5_0", 0, 0, &vsb, &err);
+        if (SUCCEEDED(hr) &&
+            SUCCEEDED(ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(vsb),
+                                                      ID3D10Blob_GetBufferSize(vsb), NULL,
+                                                      &g_vs_mid)))
+            ID3D11Device_CreateInputLayout(g_dev, em, 9, ID3D10Blob_GetBufferPointer(vsb),
+                                           ID3D10Blob_GetBufferSize(vsb), &g_layout_mid);
+        else if (err)
+            fprintf(stderr, "[hw] VSMid: %s\n", (char *)ID3D10Blob_GetBufferPointer(err));
+        if (vsb) ID3D10Blob_Release(vsb);
+        if (err) ID3D10Blob_Release(err);
+    }
 
     /* TEV-Constant-Buffer: 176 Woerter + k_om/k_blend/k_fog + Fog-LUT
        (128 x uint4) = 700 Woerter. */
@@ -2354,6 +2450,14 @@ void hw_shutdown(void) {
     g_lut_valid = 0;
     g_lcb_valid = 0;
     if (g_layout) { ID3D11InputLayout_Release(g_layout); g_layout = NULL; }
+    if (g_layout_mid) { ID3D11InputLayout_Release(g_layout_mid); g_layout_mid = NULL; }
+    if (g_vs_mid) { ID3D11VertexShader_Release(g_vs_mid); g_vs_mid = NULL; }
+    {
+        int m;
+        for (m = 0; m < HW_INTERP_MAX; m++)
+            if (g_mid_cb[m]) { ID3D11Buffer_Release(g_mid_cb[m]); g_mid_cb[m] = NULL; }
+        g_mid_cb_n = -1;
+    }
     if (g_ps) { ID3D11PixelShader_Release(g_ps); g_ps = NULL; }
     if (g_vs) { ID3D11VertexShader_Release(g_vs); g_vs = NULL; }
     if (g_ctx) { ID3D11DeviceContext_Release(g_ctx); g_ctx = NULL; }
@@ -2666,6 +2770,27 @@ void hw_tex_decode_rows(const unsigned char *src, uint32_t fmt, uint32_t w,
     }
 }
 
+/* Diagnose (HLE_TEXDUMP=ordner): jedes vollstaendig dekodierte Texturbild
+ * einmal als <hash>_<breite>x<hoehe>_<format>.rgba ablegen. */
+static void tex_dump(const HwTexture *t, uint32_t r0, uint32_t r1, const unsigned char *px)
+{
+    static const char *dir;
+    static int init;
+    char p[512];
+    uint32_t n = t->width * t->height * 4u;
+    FILE *f;
+    if (!init) { dir = getenv("HLE_TEXDUMP"); init = 1; }
+    if (dir == NULL || !*dir || r0 != 0u || r1 != t->height / 8u) return;
+    snprintf(p, sizeof(p), "%s/%016llx_%ux%u_%u.rgba", dir,
+             (unsigned long long)fnv1a(px, n), t->width, t->height, t->format);
+    f = fopen(p, "rb");
+    if (f != NULL) { fclose(f); return; }
+    f = fopen(p, "wb");
+    if (f == NULL) return;
+    fwrite(px, 1, n, f);
+    fclose(f);
+}
+
 /* Dekodiert das Texturbild nach RGBA8 und laedt es hoch. Ist derselbe
  * Eintrag (Adresse/Format/Groesse) schon hochgeladen, werden nur die
  * Kachelzeilen von der ersten bis zur letzten geaenderten neu dekodiert und
@@ -2744,6 +2869,7 @@ static int texslot_upload(HwTexSlot *s, const HwDrawState *st, const HwTexture *
     stage = (unsigned char *)malloc((size_t)t->width * (r1 - r0) * 8u * 4u);
     if (!stage) return 0;
     hw_tex_decode_rows(src, t->format, t->width, r0, r1, stage);
+    tex_dump(t, r0, r1, stage);
     if (r0 == 0u && r1 == th) {
         ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)s->tex, 0,
                                               NULL, stage, t->width * 4u, 0);
@@ -2823,6 +2949,36 @@ static int texslot_alloc(const HwTexture *t, int unit)
     return victim;
 }
 
+/* Texturfilter NET: vierfaches Bild zum Inhalt des Eintrags; steht der Inhalt
+ * seit ein paar Kommandolisten, wird es bestellt. */
+static ID3D11ShaderResourceView *tex_upscaled(HwTexSlot *s, const HwDrawState *st, int unit)
+{
+    const HwTexture *t = &st->tex[unit];
+    HwuKey k;
+    void *r;
+    int want = 0;
+    if (s->ov_id || s->ov_id2 || !g_cur_surf || !g_cur_surf->shown) return NULL;
+    if (s->up_hash != s->hash) {
+        s->up_hash = s->hash;
+        s->up_list = g_list_serial;
+    }
+    memset(&k, 0, sizeof(k));
+    k.hash = s->hash;
+    k.fmt = s->fmt; k.w = s->w; k.h = s->h;
+    k.wrap_s = (int)t->wrap_s; k.wrap_t = (int)t->wrap_t;
+    k.opacity = tex_alpha_is_opacity(st, unit);
+    r = hwu_find(&k, &want);
+    if (r == NULL && want && g_list_serial - s->up_list >= 6u && s->src != NULL) {
+        unsigned char *px = (unsigned char *)malloc((size_t)s->w * s->h * 4u);
+        if (px != NULL) {
+            hw_tex_decode_rows(s->src, s->fmt, s->w, 0, s->h / 8u, px);
+            hwu_add(&k, px);
+            free(px);
+        }
+    }
+    return (ID3D11ShaderResourceView *)r;
+}
+
 static void bind_textures(const HwDrawState *st)
 {
     ID3D11ShaderResourceView *srv[3];
@@ -2834,6 +2990,7 @@ static void bind_textures(const HwDrawState *st)
         int idx;
 
         g_texbind[i] = -1;
+        g_up_srv[i] = NULL;
         srv[i] = g_tex_dummy;
         if (t->type != 0u || !t->enabled || t->bytes == 0u ||
             st->guest_mem == NULL ||
@@ -2940,6 +3097,7 @@ static void bind_textures(const HwDrawState *st)
         s->last_use = ++g_tex_clock;
         g_texbind[i] = idx;
         srv[i] = s->srv;
+        if (g_texfilter == HW_TEXFILTER_NET && g_scale > 1) g_up_srv[i] = tex_upscaled(s, st, i);
     }
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
 }
@@ -3234,8 +3392,22 @@ static void util_unbind(void)
     g_batch_ok = 0;
 }
 
+static void surf_mid_free(HwSurf *s)
+{
+    int m;
+    for (m = 0; m < HW_INTERP_MAX; m++) {
+        if (s->msrv[m]) { ID3D11ShaderResourceView_Release(s->msrv[m]); s->msrv[m] = NULL; }
+        if (s->mrtv[m]) { ID3D11RenderTargetView_Release(s->mrtv[m]); s->mrtv[m] = NULL; }
+        if (s->mctex[m]) { ID3D11Texture2D_Release(s->mctex[m]); s->mctex[m] = NULL; }
+        if (s->mdsv[m]) { ID3D11DepthStencilView_Release(s->mdsv[m]); s->mdsv[m] = NULL; }
+        if (s->mdtex[m]) { ID3D11Texture2D_Release(s->mdtex[m]); s->mdtex[m] = NULL; }
+    }
+    s->mid_n = 0;
+}
+
 static void surf_free(HwSurf *s)
 {
+    surf_mid_free(s);
     if (s->csrv) { ID3D11ShaderResourceView_Release(s->csrv); s->csrv = NULL; }
     if (s->crtv) { ID3D11RenderTargetView_Release(s->crtv); s->crtv = NULL; }
     if (s->ctex) { ID3D11Texture2D_Release(s->ctex); s->ctex = NULL; }
@@ -3245,8 +3417,20 @@ static void surf_free(HwSurf *s)
     memset(s, 0, sizeof(*s));
 }
 
+static void disp_mid_free(HwDisp *d)
+{
+    int m;
+    for (m = 0; m < HW_INTERP_MAX; m++) {
+        if (d->msrv[m]) { ID3D11ShaderResourceView_Release(d->msrv[m]); d->msrv[m] = NULL; }
+        if (d->mrtv[m]) { ID3D11RenderTargetView_Release(d->mrtv[m]); d->mrtv[m] = NULL; }
+        if (d->mtex[m]) { ID3D11Texture2D_Release(d->mtex[m]); d->mtex[m] = NULL; }
+    }
+    d->mid_n = 0;
+}
+
 static void disp_free(HwDisp *d)
 {
+    disp_mid_free(d);
     if (d->srv) { ID3D11ShaderResourceView_Release(d->srv); d->srv = NULL; }
     if (d->rtv) { ID3D11RenderTargetView_Release(d->rtv); d->rtv = NULL; }
     if (d->tex) { ID3D11Texture2D_Release(d->tex); d->tex = NULL; }
@@ -3319,11 +3503,52 @@ static void surf_upscale_depth(HwSurf *sf)
     util_unbind();
 }
 
+/* Tiefenflaeche in interner Aufloesung. */
+static int surf_depth_tex(const HwSurf *sf, ID3D11Texture2D **tex, ID3D11DepthStencilView **dsv)
+{
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = (UINT)(sf->w * g_scale); td.Height = (UINT)(sf->h * g_scale);
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = depth_dxgi(sf->depth_fmt);
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    return SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, tex)) &&
+           SUCCEEDED(ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)*tex, NULL, dsv));
+}
+
+/* Zwischenbild-Flaechen anlegen bzw. auf den Stand der Oberflaeche bringen
+ * (color/depth: diese Seite wurde gerade neu aus dem Gast gefuellt). */
+static void surf_mid_sync(HwSurf *sf, int color, int depth)
+{
+    int m;
+    if (g_scale <= 1 || g_mid_n == 0 || !g_vs_mid || !g_layout_mid) return;
+    if (sf->mid_n != g_mid_n) {
+        surf_mid_free(sf);
+        for (m = 0; m < g_mid_n; m++)
+            if (!tex_rt_srv(sf->w * g_scale, sf->h * g_scale, &sf->mctex[m], &sf->mrtv[m],
+                            &sf->msrv[m]) ||
+                !surf_depth_tex(sf, &sf->mdtex[m], &sf->mdsv[m])) {
+                surf_mid_free(sf);
+                return;
+            }
+        sf->mid_n = g_mid_n;
+        color = depth = 1;
+    }
+    for (m = 0; m < sf->mid_n; m++) {
+        if (color) ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)sf->mctex[m],
+                                                    (ID3D11Resource *)sf->ctex);
+        if (depth) ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)sf->mdtex[m],
+                                                    (ID3D11Resource *)sf->dtex);
+    }
+}
+
 /* Aufruf am Ende von create_targets (natives Ziel frisch aus dem Gast). */
 static void surf_attach(const HwDrawState *st)
 {
     HwSurf *sf = NULL;
-    int i, w = g_target_w, h = g_target_h, s = g_scale;
+    int i, w = g_target_w, h = g_target_h, s = g_scale, fresh_c = 0, fresh_d = 0;
     uint32_t clen, dlen;
     uint64_t ch = 0, dh = 0;
 
@@ -3351,17 +3576,7 @@ static void surf_attach(const HwDrawState *st)
         sf->h = h;
         if (!tex_rt_srv(w * s, h * s, &sf->ctex, &sf->crtv, &sf->csrv)) { surf_free(sf); return; }
         if (s > 1) {
-            D3D11_TEXTURE2D_DESC td;
-            memset(&td, 0, sizeof(td));
-            td.Width = (UINT)(w * s); td.Height = (UINT)(h * s);
-            td.MipLevels = 1; td.ArraySize = 1;
-            td.Format = depth_dxgi(st->depth_format);
-            td.SampleDesc.Count = 1;
-            td.Usage = D3D11_USAGE_DEFAULT;
-            td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-            if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &sf->dtex)) ||
-                FAILED(ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)sf->dtex,
-                                                           NULL, &sf->dsv))) {
+            if (!surf_depth_tex(sf, &sf->dtex, &sf->dsv)) {
                 surf_free(sf);
                 return;
             }
@@ -3414,13 +3629,16 @@ static void surf_attach(const HwDrawState *st)
         sf->chash = ch;
         sf->clen = clen;
         sf->cvalid = (clen != 0u);
+        fresh_c = 1;
     }
     if (s > 1 && !(sf->dvalid && dlen != 0u && dlen == sf->dlen && dh == sf->dhash)) {
         surf_upscale_depth(sf);
         sf->dhash = dh;
         sf->dlen = dlen;
         sf->dvalid = (dlen != 0u);
+        fresh_d = 1;
     }
+    surf_mid_sync(sf, fresh_c, fresh_d);
     sf->last_use = ++g_surf_clock;
     g_cur_surf = sf;
     if (s > 1 && (g_hr_shadow_w != w * s || g_hr_shadow_h != h * s)) {
@@ -3609,6 +3827,11 @@ static void filt_join(void)
 static void filt_release(void)
 {
     int i;
+    hwu_release();
+    for (i = 0; i < 3; i++) g_up_srv[i] = NULL;
+    for (i = 0; i < 8; i++)
+        if (g_up_cb[i]) { ID3D11Buffer_Release(g_up_cb[i]); g_up_cb[i] = NULL; }
+    if (g_up_smp) { ID3D11SamplerState_Release(g_up_smp); g_up_smp = NULL; }
     filt_join();
     for (i = 0; i < 2; i++) {
         if (g_filt_blob[i]) { ID3D10Blob_Release(g_filt_blob[i]); g_filt_blob[i] = NULL; }
@@ -3676,7 +3899,69 @@ fail:
     return 0;
 }
 
-/* Bindungen fuer den nativen (0) bzw. internen (1) Durchgang in pend_flush. */
+/* Zwischenbild m (-1: zurueck): Vertex-Shader und Anteil des vorigen Bilds. */
+static void mid_bind(int m)
+{
+    int i;
+    if (m < 0) {
+        ID3D11DeviceContext_IASetInputLayout(g_ctx, g_layout);
+        ID3D11DeviceContext_VSSetShader(g_ctx, g_vs, NULL, 0);
+        return;
+    }
+    if (g_mid_cb_n != g_mid_n) {
+        for (i = 0; i < g_mid_n; i++) {
+            D3D11_BUFFER_DESC bd;
+            D3D11_SUBRESOURCE_DATA sd;
+            float v[4] = { 0 };
+            v[0] = 1.0f - (float)(i + 1) / (float)(g_mid_n + 1);
+            memset(&bd, 0, sizeof(bd));
+            memset(&sd, 0, sizeof(sd));
+            bd.ByteWidth = sizeof(v);
+            bd.Usage = D3D11_USAGE_IMMUTABLE;
+            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            sd.pSysMem = v;
+            if (g_mid_cb[i]) { ID3D11Buffer_Release(g_mid_cb[i]); g_mid_cb[i] = NULL; }
+            if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, &sd, &g_mid_cb[i])))
+                g_mid_cb[i] = NULL;
+        }
+        g_mid_cb_n = g_mid_n;
+    }
+    ID3D11DeviceContext_IASetInputLayout(g_ctx, g_layout_mid);
+    ID3D11DeviceContext_VSSetShader(g_ctx, g_vs_mid, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 3, 1, &g_mid_cb[m]);
+}
+
+void hw_set_interp(int n)
+{
+    int i;
+    n = n <= 0 ? 0 : n < HW_INTERP_MAX ? 1 : HW_INTERP_MAX;
+    hw_lock_enter();
+    if (n != g_mid_n) {
+        if (g_ready) pend_flush();
+        g_mid_n = n;
+        for (i = 0; i < HW_SURF_N; i++) surf_mid_free(&g_surf[i]);
+        for (i = 0; i < HW_DISP_N; i++) disp_mid_free(&g_disp[i]);
+    }
+    hw_lock_leave();
+}
+
+int hw_interp(void) { return g_scale > 1 ? g_mid_n : 0; }
+
+void *hw_display_mid(void *srv, int j, unsigned long long *serial)
+{
+    int i;
+    for (i = 0; i < HW_DISP_N; i++) {
+        HwDisp *d = &g_disp[i];
+        if (srv == NULL || (void *)d->srv != srv) continue;
+        *serial = d->last_use;
+        return j >= 0 && j < d->mid_n ? d->msrv[j] : NULL;
+    }
+    *serial = 0;
+    return NULL;
+}
+
+/* Bindungen fuer den nativen (0) bzw. internen (1) Durchgang in pend_flush;
+ * ab 2 die Zwischenbilder. */
 static void hr_bind(int hires)
 {
     if (!hires) {
@@ -3690,11 +3975,13 @@ static void hr_bind(int hires)
         int s = g_scale;
         D3D11_VIEWPORT vp = g_vp_nat;
         D3D11_RECT rc = g_rc_nat;
-        ID3D11RenderTargetView *rtv[1] = { g_cur_surf->crtv };
+        ID3D11RenderTargetView *rtv[1] = { hires == 1 ? g_cur_surf->crtv
+                                                      : g_cur_surf->mrtv[hires - 2] };
+        ID3D11DepthStencilView *dsv = hires == 1 ? g_cur_surf->dsv : g_cur_surf->mdsv[hires - 2];
         vp.TopLeftX *= (float)s; vp.TopLeftY *= (float)s;
         vp.Width *= (float)s; vp.Height *= (float)s;
         rc.left *= s; rc.top *= s; rc.right *= s; rc.bottom *= s;
-        ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, rtv, g_cur_surf->dsv);
+        ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, rtv, dsv);
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
         ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &rc);
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 3, 1,
@@ -3711,6 +3998,35 @@ static void filt_bind(int on)
         ID3D11DeviceContext_GSSetConstantBuffers(g_ctx, 0, 1, &g_cb);
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_filt, NULL, 0);
         ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 2, 1, &g_filt_cb);
+        {
+            int i, m = 0;
+            for (i = 0; i < 3; i++) if (g_up_srv[i]) m |= 1 << i;
+            if (!g_up_cb[m]) {
+                D3D11_BUFFER_DESC bd;
+                D3D11_SUBRESOURCE_DATA sd;
+                uint32_t v[4] = { (uint32_t)m, 0, 0, 0 };
+                memset(&bd, 0, sizeof(bd));
+                memset(&sd, 0, sizeof(sd));
+                bd.ByteWidth = sizeof(v);
+                bd.Usage = D3D11_USAGE_IMMUTABLE;
+                bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                sd.pSysMem = v;
+                if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, &sd, &g_up_cb[m]))) g_up_cb[m] = NULL;
+            }
+            if (!g_up_smp) {
+                D3D11_SAMPLER_DESC sm;
+                memset(&sm, 0, sizeof(sm));
+                sm.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+                sm.AddressU = sm.AddressV = sm.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+                sm.MaxLOD = D3D11_FLOAT32_MAX;
+                if (FAILED(ID3D11Device_CreateSamplerState(g_dev, &sm, &g_up_smp))) g_up_smp = NULL;
+            }
+            ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 4, 1, &g_up_cb[m]);
+            if (m) {
+                ID3D11DeviceContext_PSSetShaderResources(g_ctx, 5, 3, g_up_srv);
+                ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &g_up_smp);
+            }
+        }
     } else {
         ID3D11DeviceContext_GSSetShader(g_ctx, NULL, NULL, 0);
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps, NULL, 0);
@@ -3826,6 +4142,17 @@ void hw_display_transfer(const unsigned char *src, const unsigned char *dst,
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &d->rtv, NULL);
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &sf->csrv);
     util_pass(d->tw, d->th, g_dt_ps, u);
+    if (d->mid_n != sf->mid_n) disp_mid_free(d);
+    for (i = 0; i < sf->mid_n; i++) {
+        if (!d->mrtv[i] && !tex_rt_srv(d->tw, d->th, &d->mtex[i], &d->mrtv[i], &d->msrv[i])) {
+            disp_mid_free(d);
+            break;
+        }
+        ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &d->mrtv[i], NULL);
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &sf->msrv[i]);
+        util_pass(d->tw, d->th, g_dt_ps, u);
+        d->mid_n = i + 1;
+    }
     util_unbind();
     d->dst = dst;
     d->len = len;
@@ -3935,7 +4262,7 @@ void hw_set_scale(int s)
 
 void hw_set_texture_filter(int mode)
 {
-    if (mode < HW_TEXFILTER_NONE || mode > HW_TEXFILTER_SHARP) mode = HW_TEXFILTER_NONE;
+    if (mode < HW_TEXFILTER_NONE || mode > HW_TEXFILTER_NET) mode = HW_TEXFILTER_NONE;
     hw_lock_enter();
     if (mode != g_texfilter) {
         /* laufenden Batch noch mit dem alten Filter zeichnen */
@@ -3959,6 +4286,7 @@ int hw_texture_filter_parse(const char *name)
     if (_stricmp(name, "linear") == 0) return HW_TEXFILTER_LINEAR;
     if (_stricmp(name, "xbrz") == 0) return HW_TEXFILTER_XBRZ;
     if (_stricmp(name, "sharp") == 0) return HW_TEXFILTER_SHARP;
+    if (_stricmp(name, "net") == 0) return HW_TEXFILTER_NET;
     return -1;
 }
 
@@ -3968,6 +4296,7 @@ const char *hw_texture_filter_name(int mode)
     case HW_TEXFILTER_LINEAR: return "linear";
     case HW_TEXFILTER_XBRZ: return "xbrz";
     case HW_TEXFILTER_SHARP: return "sharp";
+    case HW_TEXFILTER_NET: return "net";
     default: return "none";
     }
 }
@@ -4023,13 +4352,16 @@ static void pend_flush(void)
     UINT n = (UINT)g_pend_n;
     const HwVertex *src = g_pend;
     int hires, k, nl, layered;
-    UINT base;
+    UINT base, nx = (UINT)g_midx_n;
+
+    g_midx_n = 0;
 
     nl = g_lay_n;
     g_lay_n = 0;
-    if (n == 0u) return;
+    if (n == 0u && g_midx_n == 0) return;
     g_pend_n = 0;
     if (!g_ready || g_vb == NULL) {
+        g_midx_n = 0;
         if (++g_cov_id == 0u) {
             if (g_cov) memset(g_cov, 0, sizeof(uint16_t) * (size_t)g_cov_w * (size_t)g_cov_h);
             g_cov_id = 1;
@@ -4051,13 +4383,14 @@ static void pend_flush(void)
                    sizeof(HwVertex) * 3u);
         src = g_pend_sorted;
     }
-    if (g_vb_pos + n > (UINT)HW_VB_CAP) {
+    if (g_vb_pos + n + nx > (UINT)HW_VB_CAP) {
         mode = D3D11_MAP_WRITE_DISCARD;
         g_vb_pos = 0;
     }
     if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_vb, 0, mode, 0, &map)))
         return;
     memcpy((HwVertex *)map.pData + g_vb_pos, src, sizeof(HwVertex) * (size_t)n);
+    if (nx) memcpy((HwVertex *)map.pData + g_vb_pos + n, g_midx, sizeof(HwVertex) * (size_t)nx);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_vb, 0);
     ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 1, &g_vb, &stride, &offset);
     ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4068,11 +4401,12 @@ static void pend_flush(void)
        die beiden Ziele sind unabhaengig, je Ziel bleibt die Reihenfolge.
        Die Ueberschneidungspruefung laeuft nativ; die Momentaufnahme des
        skalierten Rechtecks folgt denselben Schichten. */
-    for (k = 0; k < (hires ? 2 : 1); k++) {
-        UINT sc = (k == 1) ? (UINT)g_scale : 1u;
-        int filt = (k == 1) && filt_active();
+    for (k = 0; k < (hires ? 2 + g_cur_surf->mid_n : 1); k++) {
+        UINT sc = (k >= 1) ? (UINT)g_scale : 1u;
+        int filt = (k >= 1) && filt_active();
         int l;
         if (hires) hr_bind(k);
+        if (k >= 2) mid_bind(k - 2);
         if (filt) filt_bind(1);
         for (l = 1; l <= nl; l++) {
             UINT v0 = 0, vn = n;
@@ -4087,8 +4421,9 @@ static void pend_flush(void)
             const int rx0 = k ? g_lay_hr[l][0] : g_lay_x0[l], ry0 = k ? g_lay_hr[l][1] : g_lay_y0[l];
             const int rx1 = k ? g_lay_hr[l][2] : g_lay_x1[l], ry1 = k ? g_lay_hr[l][3] : g_lay_y1[l];
             if (layered && rx1 >= rx0 && ry1 >= ry0) {
-                ID3D11Texture2D *sh = (k == 1) ? g_hr_shadow : g_color_shadow;
-                ID3D11Texture2D *rt = (k == 1) ? g_cur_surf->ctex : g_color_tex;
+                ID3D11Texture2D *sh = (k >= 1) ? g_hr_shadow : g_color_shadow;
+                ID3D11Texture2D *rt = k == 0 ? g_color_tex : k == 1 ? g_cur_surf->ctex
+                                             : g_cur_surf->mctex[k - 2];
                 if (sh && rt) {
                     D3D11_BOX box;
                     box.left = (UINT)rx0 * sc;
@@ -4104,9 +4439,16 @@ static void pend_flush(void)
             ID3D11DeviceContext_Draw(g_ctx, vn, base + v0);
             if (k == 0) g_batches++;
         }
+        if (k >= 2 && nx) {
+            if (g_shadow_on)
+                ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)g_hr_shadow,
+                                                 (ID3D11Resource *)g_cur_surf->mctex[k - 2]);
+            ID3D11DeviceContext_Draw(g_ctx, nx, base + n);
+        }
         if (filt) filt_bind(0);
+        if (k >= 2) mid_bind(-1);
     }
-    g_vb_pos += n;
+    g_vb_pos += n + nx;
     /* Befehle frueh an die GPU uebergeben: sonst sammelt der Treiber die
        Draws der ganzen Kommandoliste und die GPU beginnt erst beim Map des
        Rueckschreibens (hw_flush_to_guest wartete dann die volle GPU-Zeit
@@ -4295,6 +4637,24 @@ static void lay_hr_grow(int l, const HwVertex *t)
         float iw = 1.0f / t[i].pos[3];
         float x = (t[i].pos[0] * iw + 1.0f) * st->viewport_half_w + (float)st->viewport_corner_x;
         float y = (t[i].pos[1] * iw + 1.0f) * st->viewport_half_h + (float)st->viewport_corner_y;
+        if (x < lo[0]) lo[0] = x;
+        if (x > hi[0]) hi[0] = x;
+        if (y < lo[1]) lo[1] = y;
+        if (y > hi[1]) hi[1] = y;
+    }
+    /* Zwischenbilder liegen in der Huelle beider Lagen. */
+    for (i = 0; g_mid_n && i < 3; i++) {
+        float iw, x, y;
+        if (memcmp(t[i].prev, t[i].pos, sizeof(t[i].prev)) == 0) continue;
+        if (t[i].prev[3] == HW_MID_SKIP) break;
+        if (!(t[i].prev[3] > 1e-4f)) {
+            lo[0] = lo[1] = -1e9f;
+            hi[0] = hi[1] = 1e9f;
+            break;
+        }
+        iw = 1.0f / t[i].prev[3];
+        x = (t[i].prev[0] * iw + 1.0f) * st->viewport_half_w + (float)st->viewport_corner_x;
+        y = (t[i].prev[1] * iw + 1.0f) * st->viewport_half_h + (float)st->viewport_corner_y;
         if (x < lo[0]) lo[0] = x;
         if (x > hi[0]) hi[0] = x;
         if (y < lo[1]) lo[1] = y;
@@ -4572,6 +4932,18 @@ static int hw_triangles_l(const HwVertex *v, int n) {
     int r = hw_triangles_impl(v, n);
     if (t0) g_dg_tri_us += hw_now_us() - t0;
     return r;
+}
+
+void hw_triangle_mid(const HwVertex v[3])
+{
+    hw_lock_enter();
+    if (g_ready && g_have_state && g_mid_n) {
+        if (g_midx_n + 3 > HW_MIDX_CAP) pend_flush();
+        memcpy(g_midx + g_midx_n, v, 3u * sizeof(*v));
+        g_midx_n += 3;
+        if (!g_batch_ok) pend_flush();
+    }
+    hw_lock_leave();
 }
 
 static int hw_triangles_impl(const HwVertex *v, int n) {
@@ -5878,6 +6250,13 @@ static void hw_list_begin_l(void) {
     /* Neue Kommandoliste: jede gebundene Textur wird hoechstens einmal per
        Byte-Hash gegen den Gastspeicher geprueft (CPU-Schreibzugriffe). */
     g_list_serial++;
+    if (g_texfilter == HW_TEXFILTER_NET && g_scale > 1 && g_ready &&
+        hwu_init(g_dev, g_ctx, (void *)g_pfn_d3d_compile)) {
+        int n;
+        pend_flush();                   /* hwu_step kann alte Bilder freigeben */
+        for (n = 0; n < 3; n++) g_up_srv[n] = NULL;
+        hwu_step(4 * 128 * 128);
+    }
     g_batch_ok = 0;
     g_dg_lists++;
     /* Diagnose (HLE_HW_STATE/HLE_GTIME): Upload- und Dekodierrate. */

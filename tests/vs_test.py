@@ -27,6 +27,7 @@ def main():
            '-I', os.path.join(ROOT, 'runtime', 'gpu'),
            os.path.join(ROOT, 'tests', 'vs_selftest.c'),
            os.path.join(ROOT, 'runtime', 'gpu', 'hw_d3d11.c'),
+           os.path.join(ROOT, 'runtime', 'gpu', 'hw_upscale.c'),
            os.path.join(ROOT, 'runtime', 'cpu', 'arm_cpu.c'),
            '-o', EXE,
            '-ld3d11', '-ldxgi', '-ld3dcompiler_47']

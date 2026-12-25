@@ -63,7 +63,8 @@ void win_set_fullscreen(int on);
  * und merkt sie in port.ini ([display] window_scale). */
 void win_client_size(int *w, int *h);
 void win_size_step(int dir);
-int win_pump(void);                              /* 1 = Fenster offen */
+int win_pump(void);
+void win_redraw(void);                              /* 1 = Fenster offen */
 void win_blit(const uint8_t *rgb, int w, int h);  /* RGB24 -> Fenster */
 void win_status(const char *text, int line);
 void win_set_title(const char *text);            /* Titelzeile (fps/Frames) */

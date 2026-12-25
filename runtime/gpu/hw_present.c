@@ -441,6 +441,44 @@ static void dc_execute(void)
     }
 }
 
+/* Zwischenbilder: Zeitlage je Bildschirm. */
+static int g_sub, g_nsub = 1;
+static struct { unsigned long long serial; int since, gap, last; } g_ph[2];
+static unsigned long long g_shown;
+
+void hwp_set_sub(int sub, int nsub) { g_sub = sub; g_nsub = nsub < 1 ? 1 : nsub; }
+unsigned long long hwp_shown(void) { return g_shown; }
+
+/* Bild i jetzt: srv selbst oder ein Zwischenbild davor. */
+static ID3D11ShaderResourceView *phase_pick(int i, ID3D11ShaderResourceView *srv)
+{
+    unsigned long long serial = 0;
+    ID3D11ShaderResourceView *m = NULL;
+    int n = hw_interp(), j = n;
+    hw_display_mid(srv, -1, &serial);
+    if (g_sub == 0) {
+        if (serial != g_ph[i].serial) {
+            /* 1 = 60, 2 = 30, 3 = 20 Bilder/s; nach einer Pause wie 30 */
+            g_ph[i].gap = g_ph[i].since < 1 ? 1 : g_ph[i].since > 3 ? 2 : g_ph[i].since;
+            g_ph[i].since = 0;
+            g_ph[i].serial = serial;
+            g_ph[i].last = -1;
+        }
+        g_ph[i].since++;
+    }
+    if (n > 0 && serial != 0ull) {
+        float p = ((float)(g_ph[i].since - 1) + (float)(g_sub + 1) / (float)g_nsub) /
+                  (float)(g_ph[i].gap < 1 ? 1 : g_ph[i].gap);
+        j = (int)(p * (float)(n + 1) + 0.5f) - 1;
+        if (j < 0) j = 0;
+        if (j < n) m = (ID3D11ShaderResourceView *)hw_display_mid(srv, j, &serial);
+        else j = n;
+    }
+    if (i == 0 && j != g_ph[i].last) g_shown++;
+    g_ph[i].last = j;
+    return m ? m : srv;
+}
+
 int hwp_frame(const unsigned char *mem, size_t mem_size, const HwpScreen scr[2],
               const uint8_t *rgb, int need_gpu)
 {
@@ -472,6 +510,7 @@ int hwp_frame(const unsigned char *mem, size_t mem_size, const HwpScreen scr[2],
             srv[i] = (ID3D11ShaderResourceView *)hw_display_lookup(
                 mem + s->address, s->stride, s->format, s->columns, s->rows, &tw, &th);
         if (srv[i] && (tw != s->rows * g_s || th < s->columns * g_s)) srv[i] = NULL;
+        if (srv[i]) srv[i] = phase_pick(i, srv[i]);
         if (srv[i]) g_n_gpu++;
         else { g_n_cpu++; need_cpu = 1; }
     }

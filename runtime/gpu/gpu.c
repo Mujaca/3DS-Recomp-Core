@@ -1429,7 +1429,13 @@ typedef struct {
     float uv[3][2];
     float tc0_w;
     float view[3];
+    /* Zwischenbilder (siehe "Zwischenbilder"): Position und Texturkoordinaten
+       0/1 desselben Vertex im vorigen Bild. Nur gueltig, solange
+       g_ip_draw != 0; laeuft als weiteres Attribut durchs Clipping. */
+    float prev[4], puv[2][2];
 } PicaVertex;
+static int g_ip_edge;   /* laufendes Dreieck kommt als p_ip_edge_tri */
+static int g_ip_draw;   /* laufender Draw hat ein Gegenstueck im vorigen Bild */
 
 /* Primitive Assembly (Azahar pica/primitive_assembly.cpp): zwei gepufferte
  * Vertices; bei Strip wird jedes zweite Dreieck als (v2,v1,v3) ausgegeben.
@@ -2749,6 +2755,12 @@ static void p_clip_lerp(float f, const PicaVertex *a, const PicaVertex *b, PicaV
     o->tc0_w = a->tc0_w * f + b->tc0_w * (1.0f - f);
     for (k = 0; k < 3; k++)
         o->view[k] = a->view[k] * f + b->view[k] * (1.0f - f);
+    if (g_ip_draw) {
+        for (i = 0; i < 4; i++) {
+            o->prev[i] = a->prev[i] * f + b->prev[i] * (1.0f - f);
+            o->puv[i >> 1][i & 1] = a->puv[i >> 1][i & 1] * f + b->puv[i >> 1][i & 1] * (1.0f - f);
+        }
+    }
 }
 
 /* Schnellweg vor den sieben Clip-Ebenen (Arbeitspaket 8): Liegen alle drei
@@ -3532,13 +3544,48 @@ static ArmCpu *g_hw_st_cpu;
 static int g_hw_st_ok, g_hw_st_begun;
 static unsigned g_hw_st_serial;
 
-static int p_hw_tri_clip(ArmCpu *c, const PicaVertex *in, int n)
+/* Zwischenbilder: Ecken eines Dreiecks im vorigen Bild nach out[0..2].
+ * Vorher steht dort die jetzige Lage, sie bleibt bei zu grossen Spruengen
+ * (anderes Teilchen im selben Puffer, Schnitt). Einrasten wie die jetzige
+ * Lage, damit Unbewegtes in beiden Bildern exakt gleich liegt. */
+static void p_ip_tri(const PicaVertex *const t[3], HwVertex *out,
+                     float half_x, float half_y, int corner_x, int corner_y)
+{
+    int k, i, uv_jump = 0, flat = 1;
+    float p[3][4];
+    if (half_x == 0.0f || half_y == 0.0f) return;
+    for (k = 0; k < 3; k++) {
+        float w = t[k]->prev[3], cw = 1.0f / t[k]->pos[3];
+        memcpy(p[k], t[k]->prev, sizeof(p[k]));
+        if (w > 1e-4f) {
+            float iw = 1.0f / w;
+            float nx = p[k][0] * iw, ny = p[k][1] * iw;
+            float dx = nx - t[k]->pos[0] * cw, dy = ny - t[k]->pos[1] * cw;
+            float sx = (nx + 1.0f) * half_x + (float)corner_x;
+            float sy = (ny + 1.0f) * half_y + (float)corner_y;
+            if (!(fabsf(dx) < 0.6f && fabsf(dy) < 0.6f)) return;
+            p[k][0] = ((roundf(sx * 16.0f) * (1.0f / 16.0f) - (float)corner_x) / half_x - 1.0f) * w;
+            p[k][1] = ((roundf(sy * 16.0f) * (1.0f / 16.0f) - (float)corner_y) / half_y - 1.0f) * w;
+        }
+        if (w != 1.0f || t[k]->pos[3] != 1.0f) flat = 0;
+        for (i = 0; i < 4; i++) {
+            float d = t[k]->puv[i >> 1][i & 1] - t[k]->uv[i >> 1][i & 1];
+            if (!(fabsf(d) < 0.02f)) uv_jump |= 1 << (i >> 1);
+        }
+    }
+    /* 2D mit neuem Texturausschnitt ist ein anderes Bild (Ziffer, Symbol). */
+    if (flat && (uv_jump & 1)) return;
+    for (k = 0; k < 3; k++) {
+        memcpy(out[k].prev, p[k], sizeof(p[k]));
+        for (i = 0; i < 2; i++)
+            if (!(uv_jump & (1 << i))) memcpy(out[k].puv[i], t[k]->puv[i], sizeof(out[k].puv[i]));
+    }
+}
+
+/* Zustand des Draws an den Hardware-Renderer; 0 = Software faellt ein. */
+static int p_hw_begin(ArmCpu *c)
 {
     HwDrawState *stp = &g_hw_st;
-    HwVertex out[16 * 4];
-    float half_x, half_y;
-    int corner_x, corner_y, i, m = 0;
-
     if (!g_hw_st_valid || g_hw_st_cpu != c) {
         g_hw_st_ok = p_hw_supported();
         if (g_hw_st_ok) p_hw_state(stp, c);
@@ -3558,6 +3605,69 @@ static int p_hw_tri_clip(ArmCpu *c, const PicaVertex *in, int n)
         g_hw_st_serial = hw_draw_serial();
         g_hw_st_begun = 1;
     }
+    return 1;
+}
+
+/* Zwischenbilder: Dreieck am Bildrand ungeschnitten weitergeben. Die
+ * geschnittenen Stuecke enden am jetzigen Rand, auf halbem Weg fehlte dort
+ * ein Streifen. */
+static void p_ip_edge_tri(ArmCpu *c, const PicaVertex v[3])
+{
+    HwVertex out[3];
+    int k, i, side;
+    float det;
+    /* in beiden Bildern ganz auf derselben Seite ausserhalb: unsichtbar */
+    for (side = 0; side < 4; side++) {
+        float s = side & 1 ? 1.0f : -1.0f;
+        int a = side >> 1, all = 1;
+        for (k = 0; k < 3 && all; k++)
+            all = s * v[k].pos[a] > v[k].pos[3] && s * v[k].prev[a] > v[k].prev[3];
+        if (all) return;
+    }
+    if (v[0].pos[3] <= 0.0f && v[1].pos[3] <= 0.0f && v[2].pos[3] <= 0.0f) return;
+    /* Sprung: falsch zugeordnet, etwa zwei gleiche Baeume links und rechts
+       ausserhalb, die gemittelt mitten im Bild staenden. Weit draussen
+       (Boden unter der Kamera) sind groessere Wege normal. */
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < 2; i++) {
+            float a, b, lim;
+            if (v[k].pos[3] <= 1e-5f || v[k].prev[3] <= 1e-5f) continue;
+            a = v[k].pos[i] / v[k].pos[3];
+            b = v[k].prev[i] / v[k].prev[3];
+            lim = fabsf(a) < fabsf(b) ? fabsf(a) : fabsf(b);
+            if (fabsf(a - b) > 0.6f * (lim > 1.0f ? lim : 1.0f)) return;
+        }
+    if (!p_hw_begin(c)) return;
+    det = v[0].pos[0] * (v[1].pos[1] * v[2].pos[3] - v[2].pos[1] * v[1].pos[3]) -
+          v[0].pos[1] * (v[1].pos[0] * v[2].pos[3] - v[2].pos[0] * v[1].pos[3]) +
+          v[0].pos[3] * (v[1].pos[0] * v[2].pos[1] - v[2].pos[0] * v[1].pos[1]);
+    if ((g_hw_st.cull == 1u && !(det < 0.0f)) || (g_hw_st.cull == 2u && !(det > 0.0f))) return;
+    for (k = 0; k < 3; k++) {
+        HwVertex *o = &out[k];
+        memcpy(o->pos, v[k].pos, sizeof(o->pos));
+        memcpy(o->prev, v[k].prev, sizeof(o->prev));
+        memcpy(o->color, v[k].color, sizeof(o->color));
+        memcpy(o->uv, v[k].uv, sizeof(o->uv));
+        memcpy(o->quat, v[k].quat, sizeof(o->quat));
+        memcpy(o->view, v[k].view, sizeof(o->view));
+        o->tc0_w = v[k].tc0_w;
+        if (p_regs[0x80] & (1u << 13)) memcpy(o->uv[2], v[k].uv[1], sizeof(o->uv[2]));
+        for (i = 0; i < 4; i++) {
+            float d = v[k].puv[i >> 1][i & 1] - v[k].uv[i >> 1][i & 1];
+            o->puv[i >> 1][i & 1] = fabsf(d) < 0.02f ? v[k].puv[i >> 1][i & 1] : v[k].uv[i >> 1][i & 1];
+        }
+    }
+    hw_triangle_mid(out);
+}
+
+static int p_hw_tri_clip(ArmCpu *c, const PicaVertex *in, int n)
+{
+    HwDrawState *stp = &g_hw_st;
+    HwVertex out[16 * 4];
+    float half_x, half_y;
+    int corner_x, corner_y, i, m = 0;
+
+    if (!p_hw_begin(c)) return 0;
 
     half_x = p_f24_to_float(p_regs[0x41]);
     half_y = p_f24_to_float(p_regs[0x43]);
@@ -3606,8 +3716,12 @@ static int p_hw_tri_clip(ArmCpu *c, const PicaVertex *in, int n)
                 out[m].uv[2][0] = t[k]->uv[1][0];
                 out[m].uv[2][1] = t[k]->uv[1][1];
             }
+            memcpy(out[m].prev, out[m].pos, sizeof(out[m].prev));
+            memcpy(out[m].puv, t[k]->uv, sizeof(out[m].puv));
             m++;
         }
+        if (g_ip_edge) for (k = 1; k <= 3; k++) out[m - k].prev[3] = HW_MID_SKIP;
+        else if (g_ip_draw) p_ip_tri(t, &out[m - 3], half_x, half_y, corner_x, corner_y);
     }
     if (m > 0) hw_triangles(out, m);
     return 1;
@@ -3638,7 +3752,36 @@ static void p_raster_tri(ArmCpu *c, const PicaVertex *a, const PicaVertex *b,
     p_flip_quat_if_opposite(buf_a[1].quat, buf_a[0].quat);
     p_flip_quat_if_opposite(buf_a[2].quat, buf_a[0].quat);
 
-    for (i = p_clip_trivial_inside(buf_a) ? 7 : 0; i < 7; i++) {
+    i = p_clip_trivial_inside(buf_a) ? 7 : 0;
+    g_ip_edge = g_ip_draw && i == 0;
+    if (g_ip_edge) {
+        /* Vorn, hinten und an der eigenen Ebene des Spiels wird auch fuer das
+           Zwischenbild geschnitten, sonst taucht dort auf, was das Spiel
+           ausblendet (z. B. Baeume direkt vor der Kamera). */
+        PicaVertex e0[16], e1[16], *p = e0, *q = e1;
+        int en = 3, j;
+        memcpy(e0, buf_a, 3 * sizeof(e0[0]));
+        for (j = 4; j < 8 && en >= 3; j++) {
+            PicaVertex *t;
+            float cc[4];
+            static const float zero[4] = {0, 0, 0, 0};
+            if (j == 7) {
+                if (!(p_regs[0x47] & 1u)) break;
+                cc[0] = p_f24_to_float(p_regs[0x48]);
+                cc[1] = p_f24_to_float(p_regs[0x49]);
+                cc[2] = p_f24_to_float(p_regs[0x4A]);
+                cc[3] = p_f24_to_float(p_regs[0x4B]);
+            }
+            en = p_clip_edge(p, en, q, j == 7 ? cc : coeff[j], j == 7 ? zero : bias[j]);
+            t = p; p = q; q = t;
+        }
+        for (j = 1; j + 1 < en; j++) {
+            PicaVertex tri[3];
+            tri[0] = p[0]; tri[1] = p[j]; tri[2] = p[j + 1];
+            p_ip_edge_tri(c, tri);
+        }
+    }
+    for (; i < 7; i++) {
         int m = p_clip_edge(in, n, out, coeff[i], bias[i]);
         PicaVertex *t = in; in = out; out = t;
         n = m;
@@ -5347,6 +5490,8 @@ static int p_vd_reserve(uint32_t n)
 /* Vertex-Shading aller nv Positionen eines Draws: danach liefert
    g_vd_outs[g_vd_slot[i]] die VS-Ausgabe fuer Position i (wie
    p_load_attrs + p_vs_process seriell). 0 = kein Speicher (seriell weiter). */
+static uint32_t g_vd_nu;     /* verschiedene Vertices des letzten Draws */
+
 static int p_vs_shade_draw(ArmCpu *c, int indexed, uint32_t nv, uint32_t voff)
 {
     struct PicaVsJob job;
@@ -5392,7 +5537,226 @@ static int p_vs_shade_draw(ArmCpu *c, int indexed, uint32_t nv, uint32_t voff)
     }
     g_vd_pos_n += nv;
     g_vd_run_n += nu;
+    g_vd_nu = nu;
     return 1;
+}
+
+/* ================== Zwischenbilder =======================================
+ * Zuordnung jedes Draws zu seinem Gegenstueck im vorigen Bild desselben
+ * Bildschirms. Gemerkt werden je Draw Position (Clip-Raum) und
+ * Texturkoordinaten 0/1 seiner verschiedenen Vertices nach dem
+ * Vertex-Shader. Der D3D11-Renderer zeichnet damit zusaetzlich Bilder auf
+ * halbem Weg (hw_set_interp); der Gast sieht davon nichts.
+ *
+ * Ein Durchgang endet am DisplayTransfer. Beide Bildschirme koennen dasselbe
+ * Ziel benutzen, deshalb zaehlt der Viewport des ersten Draws als Kennung
+ * (tag) und je Kennung bleiben die letzten beiden Durchgaenge liegen.
+ * Derselbe Schluessel kommt oft mehrfach vor (zwanzig gleiche Baeume): dann
+ * gewinnt der naechste auf dem Bildschirm, nicht der n-te.
+ *
+ * Zwillinge: der 3DS zeichnet den oberen Bildschirm je Auge einmal, bei
+ * ausgeschaltetem 3D zweimal gleich. Der zweite darf sich nicht mit dem
+ * ersten vergleichen (er saehe Stillstand), sondern mit demselben Vorgaenger
+ * wie dieser. Erkannt wird das an zwei gleichen Durchgaengen hintereinander. */
+typedef struct {
+    uint32_t key, addr, nu, first;
+    int next;
+    uint32_t used;              /* Nummer des Durchgangs, der ihn vergab */
+} IpDraw;
+#define IP_HASH 1024
+typedef struct {
+    uint32_t serial;
+    IpDraw *d;
+    int n, cap;
+    float (*v)[8];
+    uint32_t vn, vcap;
+    int head[IP_HASH];
+} IpPass;
+typedef struct {
+    uint32_t tag;
+    IpPass h[2];                /* letzter und vorletzter Durchgang */
+    int twin;                   /* kommt paarweise */
+} IpHist;
+#define IP_TAGS 4
+static IpHist g_ip_hist[IP_TAGS];
+static IpPass g_ip_cur;
+static const IpPass *g_ip_ref;  /* Vergleich des laufenden Durchgangs */
+static IpHist *g_ip_last;       /* Kennung des letzten Durchgangs ... */
+static int g_ip_last_run;       /* ... und wie oft in Folge */
+static IpHist *g_ip_now;
+static uint32_t g_ip_serial;
+static unsigned long long g_ip_hit, g_ip_miss;
+
+void gpu_pica_interp_stats(unsigned long long *hit, unsigned long long *miss)
+{
+    *hit = g_ip_hit;
+    *miss = g_ip_miss;
+}
+
+static uint32_t ip_tag(void)
+{
+    uint32_t t = (p_regs[0x41] * 31u ^ p_regs[0x43]) * 31u ^ p_regs[0x68];
+    return t ? t : 1u;
+}
+
+static void ip_pass_begin(void)
+{
+    uint32_t tag = ip_tag();
+    IpHist *h = &g_ip_hist[0];
+    int i;
+    memset(g_ip_cur.head, -1, sizeof(g_ip_cur.head));
+    g_ip_cur.vn = 0;
+    g_ip_cur.serial = ++g_ip_serial;
+    for (i = 0; i < IP_TAGS; i++) {
+        if (g_ip_hist[i].tag == tag) { h = &g_ip_hist[i]; break; }
+        if (g_ip_hist[i].h[0].serial < h->h[0].serial) h = &g_ip_hist[i];
+    }
+    if (h->tag != tag) {
+        h->tag = tag;
+        h->twin = 0;
+        h->h[0].serial = h->h[1].serial = 0;
+        if (g_ip_last == h) g_ip_last = NULL;
+    }
+    g_ip_now = h;
+    if (g_ip_last != h) g_ip_last_run = 0;
+    g_ip_ref = &h->h[h->twin && (g_ip_last_run & 1)];
+    /* Nach einer Pause ist der alte Stand kein Vorgaenger mehr. */
+    if (g_ip_ref->serial == 0u || g_ip_serial - g_ip_ref->serial > 12u) g_ip_ref = NULL;
+}
+
+static void ip_pass_end(void)
+{
+    IpHist *h = g_ip_now;
+    IpPass t;
+    int same;
+    if (g_ip_cur.n == 0 || h == NULL) return;
+    same = g_ip_last == h && h->h[0].n == g_ip_cur.n && h->h[0].vn == g_ip_cur.vn &&
+           memcmp(h->h[0].v, g_ip_cur.v, (size_t)g_ip_cur.vn * sizeof(*g_ip_cur.v)) == 0;
+    /* Zweiter der Folge: Zwilling oder nicht */
+    if (g_ip_last == h && (g_ip_last_run & 1)) h->twin = same;
+    g_ip_last_run = g_ip_last == h ? g_ip_last_run + 1 : 1;
+    g_ip_last = h;
+    if (same && h->twin) {
+        g_ip_cur.n = 0;                 /* der erste liegt schon da */
+        return;
+    }
+    t = h->h[1];
+    h->h[1] = h->h[0];
+    h->h[0] = g_ip_cur;
+    g_ip_cur = t;
+    g_ip_cur.n = 0;
+}
+
+static uint32_t ip_key(uint32_t nv, uint32_t nu, int indexed)
+{
+    static const uint16_t regs[] = { 0x2BA, 0x4F, 0x41, 0x43, 0x68, 0x80, 0x100, 0x101, 0x107,
+                                     0x11D, 0x11E };
+    static const uint16_t tex[3][2] = { { 0x82, 0x85 }, { 0x92, 0x95 }, { 0x9A, 0x9D } };
+    uint32_t h = nv * 2654435761u ^ nu * 0x9E3779B1u ^ (uint32_t)indexed;
+    size_t i;
+    for (i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) h = (h ^ p_regs[regs[i]]) * 16777619u;
+    for (i = 0; i < 3; i++)
+        if (p_regs[0x80] & (1u << i))
+            h = ((h ^ p_regs[tex[i][0]]) * 16777619u ^ p_regs[tex[i][1]]) * 16777619u;
+    return h ^ (h >> 15);
+}
+
+/* Mittlerer Abstand (halbe Bildschirme) einiger Vertices; < 0 = nichts davon
+ * ist zu sehen. */
+static float ip_cost(const float (*a)[8], const float (*b)[8], uint32_t n)
+{
+    float s = 0.0f;
+    int i, m = 0;
+    for (i = 0; i < 8; i++) {
+        const float *p = a[(uint64_t)(n - 1u) * (uint32_t)i / 7u];
+        const float *q = b[(uint64_t)(n - 1u) * (uint32_t)i / 7u];
+        float x, y, d;
+        if (p[3] < 1e-3f || q[3] < 1e-3f) continue;
+        x = p[0] / p[3]; y = p[1] / p[3];
+        if (fabsf(x) > 1.5f || fabsf(y) > 1.5f) continue;
+        d = fabsf(x - q[0] / q[3]) + fabsf(y - q[1] / q[3]);
+        s += d < 4.0f ? d : 4.0f;
+        m++;
+    }
+    return m ? s / (float)m : -1.0f;
+}
+
+/* Laufenden Draw merken und sein Gegenstueck suchen: dessen Vertices je
+ * Platz (g_vd_slot) oder NULL. */
+static const float (*p_ip_draw(uint32_t nv, uint32_t nu, uint32_t voff, int indexed))[8]
+{
+    IpPass *cur = &g_ip_cur;
+    const IpPass *p;
+    const float (*r)[8] = NULL;
+    IpDraw *best = NULL, *d;
+    float best_cost = 0.6f;
+    uint32_t a, i, key, addr;
+    uint8_t src[32][2];
+    int k;
+
+    if (cur->n == 0) ip_pass_begin();
+    if (cur->n >= 20000) return NULL;           /* nie ein DisplayTransfer? */
+    if (cur->n == cur->cap) {
+        int cap = cur->cap ? cur->cap * 2 : 512;
+        IpDraw *q = (IpDraw *)realloc(cur->d, (size_t)cap * sizeof(*q));
+        if (q == NULL) return NULL;
+        cur->d = q;
+        cur->cap = cap;
+    }
+    if (cur->vn + nu > cur->vcap) {
+        uint32_t cap = (cur->vn + nu) * 2u + 4096u;
+        float (*q)[8] = (float (*)[8])realloc(cur->v, (size_t)cap * sizeof(*q));
+        if (q == NULL) return NULL;
+        cur->v = q;
+        cur->vcap = cap;
+    }
+    /* Ausgabeabbildung wie p_out_vertex, nur die acht Werte. */
+    memset(src, 0xFF, sizeof(src));
+    for (a = 0; a < (p_regs[0x4F] & 7u); a++)
+        for (i = 0; i < 4u; i++) {
+            uint32_t s = (p_regs[0x50 + a] >> (8u * i)) & 0x1Fu;
+            src[s][0] = (uint8_t)a;
+            src[s][1] = (uint8_t)i;
+        }
+    {
+        float (*v)[8] = cur->v + cur->vn;
+        for (k = 0; k < 8; k++) {
+            const uint8_t *s = src[k < 4 ? k : 8 + k];
+            if (s[0] == 0xFFu) for (i = 0; i < nu; i++) v[i][k] = 1.0f;
+            else for (i = 0; i < nu; i++) v[i][k] = g_vd_outs[i][s[0]][s[1]];
+        }
+    }
+    key = ip_key(nv, nu, indexed);
+    addr = p_regs[0x200] ^ p_regs[0x203] * 31u ^ p_regs[0x227] * 961u ^ voff * 29791u;
+    p = g_ip_ref;
+    if (p != NULL) {
+        int j;
+        for (j = p->head[key % IP_HASH]; j >= 0; j = p->d[j].next) {
+            float c;
+            d = &p->d[j];
+            if (d->key != key || d->nu != nu || d->used == cur->serial) continue;
+            c = ip_cost((const float (*)[8])(cur->v + cur->vn), (const float (*)[8])(p->v + d->first), nu);
+            if (c < 0.0f) c = 0.5f;
+            if (d->addr != addr) c += 0.05f;
+            if (c < best_cost) {
+                best_cost = c;
+                best = d;
+                r = (const float (*)[8])(p->v + d->first);
+            }
+        }
+    }
+    if (best) { best->used = cur->serial; g_ip_hit++; }
+    else g_ip_miss++;
+    d = &cur->d[cur->n];
+    d->key = key;
+    d->addr = addr;
+    d->nu = nu;
+    d->first = cur->vn;
+    d->used = 0;
+    d->next = cur->head[key % IP_HASH];
+    cur->head[key % IP_HASH] = cur->n++;
+    cur->vn += nu;
+    return r;
 }
 
 static int p_draw_arrays(ArmCpu *c, int indexed)
@@ -5485,6 +5849,10 @@ static int p_draw_arrays(ArmCpu *c, int indexed)
                        v.color[0], v.color[1], v.color[2], v.color[3]);
             }
         }
+        const float (*ip)[8] = NULL;
+        if (g_hw_render && g_gp.mode < 0 && hw_interp() > 0)
+            ip = p_ip_draw(nv, g_vd_nu, voff, indexed);
+        g_ip_draw = ip != NULL;
         for (i = 0; i < nv; i++) {
             const float (*outs)[4] = (const float (*)[4])g_vd_outs[g_vd_slot[i]];
             if (g_gp.mode >= 0) {
@@ -5492,11 +5860,16 @@ static int p_draw_arrays(ArmCpu *c, int indexed)
             } else {
                 PicaVertex v;
                 p_out_vertex(outs, &v);
+                if (ip) {
+                    memcpy(v.prev, ip[g_vd_slot[i]], sizeof(v.prev));
+                    memcpy(v.puv, ip[g_vd_slot[i]] + 4, sizeof(v.puv));
+                }
                 g_vs_last_vertex = v;
                 g_vs_have_last = 1;
                 p_prim_submit(c, &v);
             }
         }
+        g_ip_draw = 0;
         draws++;
         if (!g_hw_render) gpu_pica_bump_tex_generation();
         return 1;
@@ -6445,6 +6818,7 @@ static void p_ext_transfer(ArmCpu *c)
                                    p_ext_regs[0x303], p_ext_regs[0x302], flags);
         /* M17: denselben Transfer fuer die Anzeige auf der GPU rechnen
            (nur Anzeige; der Gastspeicher ist oben bereits beschrieben). */
+        if (g_hw_render) ip_pass_end();
         if (g_hw_render)
             hw_display_transfer(c->mem + (gpu_pica_phys_to_guest(in_p) & 0x1FFFFFFFu),
                                 c->mem + (dst & 0x1FFFFFFFu),

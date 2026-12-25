@@ -33,6 +33,7 @@
 #include "gpu.h"
 #include "hle.h"
 #include "hw_d3d11.h"
+#include "hw_upscale.h"
 #include "hw_present.h"
 #include "logtee.h"
 #include "lua_host.h"
@@ -430,7 +431,7 @@ static int live_apply(HleHidInput *hi, int frame) {
     if (g_live == NULL) return 1;
     g_live_shot[0] = 0;
     while (g_live_left <= 0) {
-        char ln[160], w[96], arg[96];
+        char ln[160], w[96], arg[96], keys[96];
         FILE *f = fopen(g_live, "rb");
         int n = 0, whole = 0;
         if (f != NULL) {
@@ -438,7 +439,7 @@ static int live_apply(HleHidInput *hi, int frame) {
             if (fgets(ln, sizeof(ln), f) != NULL && strchr(ln, '\n') != NULL) {
                 whole = 1;
                 g_live_pos = ftell(f);
-                n = sscanf(ln, "%95s %95s", w, arg);
+                n = sscanf(ln, "%95s %95s %95s", w, arg, keys);
             }
             fclose(f);
         }
@@ -458,6 +459,7 @@ static int live_apply(HleHidInput *hi, int frame) {
         if (n < 2) continue;
         if (!strcmp(w, "shot")) {
             snprintf(g_live_shot, sizeof(g_live_shot), "%s", arg);
+            if (n > 2) snprintf(g_live_keys, sizeof(g_live_keys), "%s", keys);
         } else {
             g_live_left = atoi(arg);
             if (w[0] != '-') snprintf(g_live_keys, sizeof(g_live_keys), "%s", w);
@@ -627,6 +629,7 @@ int main(int argc, char **argv) {
     int gast_shot_next = 0;
     int renderer_hw = 1;      /* M17: Hardware-Renderer ist Standard */
     int scale = 0;
+    int smooth = -1;          /* -1 = port.ini [display] smooth */
     int texfilter = -1;       /* -1 = port.ini [display] texture_filter */
     int det = 0;
     int mods_cli = -1;            /* -1 = port.ini [mods] enabled entscheidet */
@@ -693,9 +696,10 @@ int main(int argc, char **argv) {
             const char *f = argv[++i];
             texfilter = hw_texture_filter_parse(f);
             if (texfilter < 0)
-                printf("[port] --texture-filter '%s' unbekannt (none, linear, xbrz, sharp), nehme none\n", f);
+                printf("[port] --texture-filter '%s' unbekannt (none, linear, xbrz, sharp, net), nehme none\n", f);
             if (texfilter < 0) texfilter = HW_TEXFILTER_NONE;
         }
+        else if (strcmp(argv[i], "--smooth") == 0 && i + 1 < argc) smooth = atoi(argv[++i]);
         else if (strcmp(argv[i], "--shot-scaled") == 0) g_shot_scaled = 1;
         else if (strcmp(argv[i], "--single-window") == 0) win_set_split(0);
         else if (strcmp(argv[i], "--renderer") == 0 && i + 1 < argc) {
@@ -791,6 +795,11 @@ int main(int argc, char **argv) {
             }
             if (texfilter < 0) texfilter = HW_TEXFILTER_NONE;
         }
+        if (smooth < 0) {
+            char v[16];
+            smooth = win_config_get("display", "smooth", v, sizeof(v)) ? atoi(v) : 0;
+        }
+        hw_set_interp(smooth >= 120 ? 3 : smooth >= 60 ? 1 : 0);
         hw_texture_filter_sync(det);   /* reproduzierbare hd-Bilder */
         hw_set_texture_filter(texfilter);
         if (texfilter != HW_TEXFILTER_NONE)
@@ -828,6 +837,7 @@ int main(int argc, char **argv) {
     double host_fps = 0.0;
     unsigned fps_guest0 = 0;
     double guest_fps = 0.0;
+    unsigned long long fps_shown0 = 0;
     frame_clock_start(&clock);
     fps_t0 = frame_clock_now_qpc();
     while (win_pump()) {
@@ -923,6 +933,7 @@ int main(int argc, char **argv) {
             char title[160];
             uint64_t now = frame_clock_now_qpc();
             uint64_t elapsed = now - fps_t0;
+            double shown_fps;
             hle_gsp_frame(0, &top);
             hle_gsp_frame(1, &bottom);
             if (elapsed > 0) {
@@ -939,7 +950,13 @@ int main(int argc, char **argv) {
             fps_t0 = now;
             fps_frames0 = frames;
             fps_guest0 = guest_frames;
-            snprintf(line, sizeof(line), "%.1f FPS", guest_fps);
+            if (hw_interp() > 0 && hwp_active() && elapsed > 0)
+                snprintf(line, sizeof(line), "%.0f FPS (%.0f)",
+                         (double)(hwp_shown() - fps_shown0) * (double)clock.freq /
+                             (double)elapsed, guest_fps);
+            else snprintf(line, sizeof(line), "%.1f FPS", guest_fps);
+            shown_fps = elapsed > 0 ? (double)(hwp_shown() - fps_shown0) * (double)clock.freq / (double)elapsed : 0.0;
+            fps_shown0 = hwp_shown();
             win_status(line, 0);
             snprintf(title, sizeof(title),
                      GAME_TITLE "  |  fps=%.1f  |  "
@@ -947,9 +964,9 @@ int main(int argc, char **argv) {
                      host_fps, guest_fps, guest_frames);
             if (win_debug()) win_set_title(title);
             snprintf(line, sizeof(line),
-                     "frames=%d  fps=%.1f gast=%u  block=0x%08X  halted=%d  "
+                     "frames=%d  fps=%.1f gezeigt=%.1f gast=%u  block=0x%08X  halted=%d  "
                      "fb0=%d:0x%08X/%u/%X fb1=%d:0x%08X/%u/%X",
-                     frames, host_fps, guest_frames, arm_last_block, g_halt,
+                     frames, host_fps, shown_fps, guest_frames, arm_last_block, g_halt,
                      top.valid, top.address, top.stride, top.format & 7u,
                      bottom.valid, bottom.address, bottom.stride,
                      bottom.format & 7u);
@@ -977,6 +994,15 @@ int main(int argc, char **argv) {
             }
         }
         frames++;
+        if (!det && hwp_active() && hw_interp() > 1) {
+            /* 120 Bilder/s: zweites Bild auf halbem Weg zum naechsten VBlank.
+               Den Rest dieses Durchlaufs zeigt win_pump wie immer. */
+            frame_clock_wait_half(&clock);
+            win_redraw();
+            hwp_set_sub(1, 2);
+            present_frame();
+            hwp_set_sub(0, 2);
+        } else hwp_set_sub(0, !det && hw_interp() > 1 ? 2 : 1);
         if (det) hle_det_release();
         else frame_clock_wait(&clock);
     }
@@ -1002,6 +1028,17 @@ int main(int argc, char **argv) {
         unsigned long long sg = 0, sc = 0, tg = 0, tc = 0;
         hwp_stats(&sg, &sc);
         hw_display_stats(&tg, &tc);
+        if (hw_texture_filter() == HW_TEXFILTER_NET) {
+            int ready = 0, wait = 0;
+            unsigned long long mb = 0;
+            hwu_stats(&ready, &mb, &wait);
+            printf("[upscale] %d Bilder neu gezeichnet, %llu MB, %d warten\n", ready, mb >> 20, wait);
+        }
+        if (hw_interp() > 0) {
+            unsigned long long hit = 0, miss = 0;
+            gpu_pica_interp_stats(&hit, &miss);
+            printf("[present] Zwischenbilder: %llu Draws zugeordnet, %llu ohne Gegenstueck\n", hit, miss);
+        }
         printf("[present] Bildschirme GPU=%llu CPU=%llu, Transfers GPU=%llu CPU=%llu\n",
                sg, sc, tg, tc);
         hwp_shutdown();
