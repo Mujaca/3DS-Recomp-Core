@@ -332,6 +332,11 @@ int hw_texture_filter(void);
  * zeigt der interne Durchgang ungefiltert. on = 1: der erste gefilterte
  * Durchgang wartet stattdessen (--deterministic, Selbsttest). */
 void hw_texture_filter_sync(int on);
+/* Zugeschnittene Pixelshader je Zustand in interner Aufloesung (Standard an;
+ * aus nur fuer den Selbsttest). Zahlen: vorkommende Zustaende, neu
+ * uebersetzt, aus dem Plattencache. */
+void hw_set_specialized(int on);
+void hw_specialized_stats(int *states, int *built, int *loaded);
 /* "none"/"linear"/"xbrz"/"sharp" -> HW_TEXFILTER_* (-1 = unbekannt) bzw. zurueck. */
 int hw_texture_filter_parse(const char *name);
 const char *hw_texture_filter_name(int mode);

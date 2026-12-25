@@ -493,6 +493,7 @@ static int hr_active(void);
 static int util_init(void);
 static void util_release(void);
 static void filt_release(void);
+static void spec_release(void);
 static void pend_flush(void);
 /* Diagnose (HLE_GTIME): Wandzeit je Abschnitt des HW-Pfads. */
 static unsigned long long g_dg_flush_us, g_dg_wait_us, g_dg_begin_us, g_dg_tri_us;
@@ -626,6 +627,49 @@ static const char *k_hlsl =
     "  float4 l_dist[8];\n"
     "  uint4  l_flag[8];\n"
     "};\n"
+    /* Zugeschnittene Variante (spec_get): dieselben Namen wie oben, aber was
+       den Rechenweg bestimmt, steht als Konstante da (SP_*); der Uebersetzer
+       laesst alles andere weg. Zahlenwerte bleiben im Constant Buffer. */
+    "#ifdef HW_SPEC\n"
+    "static const uint4 z_src[6] = { SP_SRC };\n"
+    "static const uint4 z_mod[6] = { SP_MOD };\n"
+    "static const uint4 z_ops[6] = { SP_OPS };\n"
+    "static const uint4 z_scl[6] = { SP_SCL };\n"
+    "static uint4 z_buf = uint4(SP_BUF, k_buf.y, 0u, 0u);\n"
+    "static uint4 z_tex0[3] = { uint4(k_tex0[0].xy, SP_W0), uint4(k_tex0[1].xy, SP_W1), uint4(k_tex0[2].xy, SP_W2) };\n"
+    "static uint4 z_tex1[3] = { uint4(k_tex1[0].x, SP_T0), uint4(k_tex1[1].x, SP_T1), uint4(k_tex1[2].x, SP_T2) };\n"
+    "static const uint4 z_tex2[3] = { uint4(SP_B0, 0u), uint4(SP_B1, 0u), uint4(SP_B2, 0u) };\n"
+    "static float4 z_param = float4(k_param.xyz, SP_AT);\n"
+    "static float4 z_param2 = float4(SP_AF, k_param2.y, k_param2.z, 0.0);\n"
+    "static uint4 z_om = uint4(SP_OM, k_om.z, 0u);\n"
+    "static const uint4 z_blend = uint4(SP_BLEND);\n"
+    "static uint4 z_fog = uint4(SP_FOG, k_fog.z, 0u);\n"
+    "static const uint4 z_lcfg = uint4(SP_LCFG);\n"
+    "static const uint4 z_lin = uint4(SP_LIN, 0u, 0u);\n"
+    "static const uint2 z_lfl[8] = { SP_LFL };\n"
+    "#define k_src z_src\n"
+    "#define k_mod z_mod\n"
+    "#define k_ops z_ops\n"
+    "#define k_scl z_scl\n"
+    "#define k_buf z_buf\n"
+    "#define k_tex0 z_tex0\n"
+    "#define k_tex1 z_tex1\n"
+    "#define k_tex2 z_tex2\n"
+    "#define k_param z_param\n"
+    "#define k_param2 z_param2\n"
+    "#define k_om z_om\n"
+    "#define k_blend z_blend\n"
+    "#define k_fog z_fog\n"
+    "#define l_cfg z_lcfg\n"
+    "#define l_in z_lin\n"
+    "#define L_CFG(I) z_lfl[I].x\n"
+    "#define L_EN(I) z_lfl[I].y\n"
+    "#define SP_LOOP [unroll]\n"
+    "#else\n"
+    "#define L_CFG(I) l_flag[I].x\n"
+    "#define L_EN(I) l_flag[I].z\n"
+    "#define SP_LOOP [loop]\n"
+    "#endif\n"
     "Texture2D tex0 : register(t0);\n"
     "Texture2D tex1 : register(t1);\n"
     "Texture2D tex2 : register(t2);\n"
@@ -758,6 +802,12 @@ static const char *k_hlsl =
     "#ifdef HW_TEXFILTER\n"
     "cbuffer FiltCB : register(b2) { uint4 f_cfg; };\n"
     "cbuffer UpCB : register(b4) { uint4 f_up; };\n"
+    "#ifdef HW_SPEC\n"
+    "static uint4 z_fcfg = uint4(SP_FILT, f_cfg.y, 0u, 0u);\n"
+    "static const uint4 z_fup = uint4(SP_UP, 0u, 0u, 0u);\n"
+    "#define f_cfg z_fcfg\n"
+    "#define f_up z_fup\n"
+    "#endif\n"
     "Texture2D up0 : register(t5);\n"
     "Texture2D up1 : register(t6);\n"
     "Texture2D up2 : register(t7);\n"
@@ -1092,14 +1142,16 @@ static const char *k_hlsl =
     "  return (uint4)round(saturate(float4(rgb, r.a)) * 255.0);\n"
     "}\n"
     /* Alle drei Einheiten in einer Schleife (der Filter steht so nur einmal
-       im Bytecode; dreifach eingebettet dauerte das Uebersetzen doppelt so
-       lang). Ableitungen vorher, ausserhalb jeder Verzweigung. */
+       im Bytecode; ausgerollt scheitert fxc am allgemeinen Shader). In der
+       Schleife schaerft "sharp" an manchen Texelreihen nicht (nachgerechnet,
+       test_specialized); die zugeschnittene Fassung rechnet richtig.
+       Ableitungen vorher, ausserhalb jeder Verzweigung. */
     "void ft_all(PSIn i, out uint4 r[3]) {\n"
     "  float2 uv[3] = { i.uv0, i.uv1, i.uv2 };\n"
     "  float2 dx[3] = { ddx(i.uv0), ddx(i.uv1), ddx(i.uv2) };\n"
     "  float2 dy[3] = { ddy(i.uv0), ddy(i.uv1), ddy(i.uv2) };\n"
     "  int4 rc[3] = { i.rc0, i.rc1, i.rc2 };\n"
-    "  [loop] for (uint u = 0u; u < 3u; u++)\n"
+    "  SP_LOOP for (uint u = 0u; u < 3u; u++)\n"
     "    r[u] = sample_filt(u, uv[u], dx[u], dy[u], rc[u], i.rfl);\n"
     "}\n"
     "#define PS_IN PSIn\n"
@@ -1305,8 +1357,8 @@ static const char *k_hlsl =
     "  float3 V = safe_norm(view);\n"
     "  float4 dsum = float4(0.0, 0.0, 0.0, 1.0);\n"
     "  float4 ssum = float4(0.0, 0.0, 0.0, 1.0);\n"
-    "  [loop] for (uint li = 0u; li < l_cfg.w; li++) {\n"
-    "    uint lcfg = l_flag[li].x, num = l_flag[li].y, en = l_flag[li].z;\n"
+    "  SP_LOOP for (uint li = 0u; li < l_cfg.w; li++) {\n"
+    "    uint lcfg = L_CFG(li), num = l_flag[li].y, en = L_EN(li);\n"
     "    float3 lv = ((lcfg & 1u) != 0u) ? l_pos[li].xyz : l_pos[li].xyz + view;\n"
     "    float len = sqrt(dot(lv, lv));\n"
     "    if (len != 0.0) lv = lv / len;\n"
@@ -2436,6 +2488,7 @@ void hw_shutdown(void) {
     tgt_release_all();
     surf_release_all();
     util_release();
+    spec_release();
     filt_release();
     if (g_bs) { ID3D11BlendState_Release(g_bs); g_bs = NULL; }
     if (g_dss) { ID3D11DepthStencilState_Release(g_dss); g_dss = NULL; }
@@ -4111,6 +4164,309 @@ static void filt_bind(int on)
     }
 }
 
+/* ---- Zugeschnittene Pixelshader der internen Aufloesung ----------------
+ * Der allgemeine Shader fragt je Pixel den ganzen PICA-Zustand ab (sechs
+ * TEV-Stufen, Wrap-Modi, Texturfilter, bis zu acht Lichter). Bei 10x mit
+ * Zwischenbildern sind das hunderte Millionen Pixel je Sekunde. Darum
+ * bekommt jeder vorkommende Zustand (SPEC_W Woerter, ohne Farben und andere
+ * Zahlenwerte) seine eigene Fassung desselben Quelltexts (Makro HW_SPEC).
+ * Uebersetzt wird nebenher mit niedriger Prioritaet, bis dahin zeichnet der
+ * allgemeine Shader dasselbe Bild. Bytecode im Plattencache:
+ * shadercache\\ps-<hash>\\<zustand>.bin. Nur der interne Durchgang, also nur
+ * Anzeige; der native bleibt unveraendert. */
+#define SPEC_W 47
+#define SPEC_N 4096                  /* Tabelle, Zweierpotenz */
+#define SPEC_MAX 3000
+#define SPEC_THREADS 2
+#define SPEC_WAIT 150u               /* Listen, bis ein Bild noch neu gezeichnet wird */
+typedef struct {
+    uint32_t w[SPEC_W];
+    uint64_t hash;                   /* 0 = frei */
+    ID3D11PixelShader *ps;
+    volatile LONG state;             /* 0 neu, 1 in Arbeit, 2 fertig, -1 fehlgeschlagen */
+    uint32_t first;                  /* g_list_serial beim ersten Auftreten */
+} HwSpec;
+static HwSpec g_spec[SPEC_N];
+static int g_spec_n;
+static int g_spec_on = 1;
+static HwSpec *g_spec_cur;           /* zuletzt gesuchter Zustand ... */
+static unsigned g_spec_serial;       /* ... und wofuer (g_begin_serial, Filter) */
+static int g_spec_filt = -1;
+static int g_spec_q[SPEC_N];         /* Auftraege (Ring), unter g_spec_cs */
+static unsigned g_spec_qr, g_spec_qw;
+static CRITICAL_SECTION g_spec_cs;
+static HANDLE g_spec_ev, g_spec_thr[SPEC_THREADS];
+static volatile LONG g_spec_stop;
+static volatile LONG g_spec_built, g_spec_loaded;
+
+static void spec_key(uint32_t w[SPEC_W], int filt)
+{
+    const HwDrawState *st = &g_state;
+    int i;
+    memset(w, 0, sizeof(uint32_t) * SPEC_W);
+    for (i = 0; i < 6; i++) {
+        w[i] = st->tev_src[i] & 0x0FFF0FFFu;
+        w[6 + i] = st->tev_mod[i] & 0x00777FFFu;
+        w[12 + i] = st->tev_ops[i] & 0x000F000Fu;
+        w[18 + i] = st->tev_scl[i] & 0x00030003u;
+    }
+    w[24] = st->tev_buf_in & 0xFF00u;
+    for (i = 0; i < 3; i++) {
+        const HwTexture *t = &st->tex[i];
+        if (!t->enabled || t->type == 5u) continue;
+        w[25 + i] = 1u;
+        if (g_texbind[i] < 0) continue;
+        w[25 + i] |= 2u | (t->wrap_s & 7u) << 4 | (t->wrap_t & 7u) << 8 |
+                     (t->filter ? 1u : 0u) << 12 | (t->type & 15u) << 16;
+        if (filt)
+            w[25 + i] |= (t->mag_linear ? 1u : 0u) << 13 |
+                         (uint32_t)tex_alpha_is_opacity(st, i) << 14 |
+                         (g_up_srv[i] ? 1u : 0u) << 15;
+    }
+    if (st->alpha_test) w[28] = 1u | (st->alpha_func & 7u) << 4;
+    if (pica_shader_blend(st)) {
+        w[29] = 1u;
+        w[30] = (st->blend_eq_rgb & 7u) | (st->blend_eq_a & 7u) << 4;
+        w[31] = (st->blend_src_rgb & 0xFu) | (st->blend_dst_rgb & 0xFu) << 8;
+        w[32] = (st->blend_src_a & 0xFu) | (st->blend_dst_a & 0xFu) << 8;
+    } else if (pica_logic_active(st)) {
+        w[29] = (st->logic_op & 0xFu) << 4;
+    }
+    if ((st->fog_mode & 7) == 5) w[33] = 5u | (st->fog_flip ? 8u : 0u);
+    w[34] = filt ? 16u | (uint32_t)g_texfilter : 0u;
+    if (g_lcb_last.cfg[3]) {
+        w[35] = g_lcb_last.cfg[0];
+        w[36] = (g_lcb_last.cfg[2] & 15u) | g_lcb_last.cfg[3] << 8;
+        w[37] = g_lcb_last.in[0];
+        w[38] = g_lcb_last.in[1];
+        for (i = 0; i < (int)g_lcb_last.cfg[3]; i++)
+            w[39 + i] = (g_lcb_last.flag[i][0] & 15u) | (g_lcb_last.flag[i][2] & 0x3FFu) << 8;
+    }
+}
+
+/* Makros SP_* zum Zustand; txt haelt die Werte. */
+#define SPEC_DEFS 32
+static int spec_defs(const uint32_t w[SPEC_W], D3D_SHADER_MACRO d[SPEC_DEFS], char txt[SPEC_DEFS][512])
+{
+    static const char *const four[4] = { "SP_SRC", "SP_MOD", "SP_OPS", "SP_SCL" };
+    static const char *const wn[3] = { "SP_W0", "SP_W1", "SP_W2" };
+    static const char *const tn[3] = { "SP_T0", "SP_T1", "SP_T2" };
+    static const char *const bn[3] = { "SP_B0", "SP_B1", "SP_B2" };
+    int n = 0, i, j, o;
+#define SPD(NAME, ...) do { snprintf(txt[n], 512, __VA_ARGS__); d[n].Name = NAME; d[n].Definition = txt[n]; n++; } while (0)
+    SPD("HW_SPEC", "1");
+    if (w[34]) SPD("HW_TEXFILTER", "1");
+    for (i = 0; i < 4; i++) {
+        for (j = 0, o = 0; j < 6; j++)
+            o += snprintf(txt[n] + o, (size_t)(512 - o), "%suint4(%uu,0u,0u,0u)", j ? "," : "", w[6 * i + j]);
+        d[n].Name = four[i]; d[n].Definition = txt[n]; n++;
+    }
+    SPD("SP_BUF", "%uu", w[24]);
+    for (i = 0; i < 3; i++) {
+        uint32_t t = w[25 + i];
+        SPD(wn[i], "%uu,%uu", t >> 4 & 7u, t >> 8 & 7u);
+        SPD(tn[i], "%uu,%uu,%uu", t & 1u, t >> 12 & 1u, t >> 16 & 15u);
+        SPD(bn[i], "%uu,%uu,%uu", t >> 1 & 1u, t >> 13 & 1u, t >> 14 & 1u);
+    }
+    SPD("SP_AT", "%u.0", w[28] & 1u);
+    SPD("SP_AF", "%u.0", w[28] >> 4 & 7u);
+    SPD("SP_OM", "%uu,%uu", w[29] & 1u, w[29] >> 4);
+    SPD("SP_BLEND", "%uu,%uu,%uu,%uu", w[30] & 7u, w[30] >> 4, w[31], w[32]);
+    SPD("SP_FOG", "%uu,%uu", w[33] & 7u, w[33] >> 3);
+    SPD("SP_LCFG", "%uu,0u,%uu,%uu", w[35], w[36] & 15u, w[36] >> 8);
+    SPD("SP_LIN", "%uu,%uu", w[37], w[38]);
+    for (j = 0, o = 0; j < 8; j++)
+        o += snprintf(txt[n] + o, (size_t)(512 - o), "%suint2(%uu,%uu)", j ? "," : "",
+                      w[39 + j] & 15u, w[39 + j] >> 8);
+    d[n].Name = "SP_LFL"; d[n].Definition = txt[n]; n++;
+    SPD("SP_FILT", "%uu", w[34] & 15u);
+    SPD("SP_UP", "%uu", (w[25] >> 15 & 1u) | (w[26] >> 15 & 1u) << 1 | (w[27] >> 15 & 1u) << 2);
+#undef SPD
+    d[n].Name = NULL; d[n].Definition = NULL;
+    return n;
+}
+
+static void spec_path(char *out, size_t n, uint64_t key)
+{
+    char exe[MAX_PATH], *slash;
+    uint64_t h = fnv1a((const unsigned char *)k_hlsl, (uint32_t)strlen(k_hlsl));
+    DWORD len = GetModuleFileNameA(NULL, exe, sizeof(exe));
+    if (len == 0 || len >= sizeof(exe) || (slash = strrchr(exe, '\\')) == NULL) snprintf(exe, sizeof(exe), ".");
+    else *slash = '\0';
+    snprintf(out, n, "%s\\shadercache", exe);
+    CreateDirectoryA(out, NULL);
+    snprintf(out, n, "%s\\shadercache\\ps-%016llx", exe, (unsigned long long)h);
+    CreateDirectoryA(out, NULL);
+    snprintf(out, n, "%s\\shadercache\\ps-%016llx\\%016llx.bin", exe, (unsigned long long)h,
+             (unsigned long long)key);
+}
+
+/* Aus dem Plattencache oder neu uebersetzen (Arbeitsthread; mit
+ * hw_texture_filter_sync der Aufrufer). */
+static void spec_build(HwSpec *s)
+{
+    char p[MAX_PATH + 96], tmp[MAX_PATH + 112];
+    unsigned char *code = NULL;
+    size_t n = 0;
+    ID3DBlob *b = NULL, *err = NULL;
+    ID3D11PixelShader *ps = NULL;
+    FILE *f;
+    spec_path(p, sizeof(p), s->hash);
+    f = fopen(p, "rb");
+    if (f) {
+        long sz = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : 0;
+        if (sz > 0 && fseek(f, 0, SEEK_SET) == 0 && (code = (unsigned char *)malloc((size_t)sz)) != NULL &&
+            fread(code, 1, (size_t)sz, f) == (size_t)sz) n = (size_t)sz;
+        fclose(f);
+    }
+    if (n && SUCCEEDED(ID3D11Device_CreatePixelShader(g_dev, code, n, NULL, &ps)))
+        InterlockedIncrement(&g_spec_loaded);
+    else ps = NULL;
+    free(code);
+    if (!ps && g_pfn_d3d_compile) {
+        D3D_SHADER_MACRO d[SPEC_DEFS];
+        char (*txt)[512] = (char (*)[512])malloc(SPEC_DEFS * 512u);
+        if (txt) {
+            spec_defs(s->w, d, txt);
+            if (SUCCEEDED(g_pfn_d3d_compile(k_hlsl, strlen(k_hlsl), "pica_spec", d, NULL, "PSMain",
+                                            "ps_5_0", 0, 0, &b, &err)) &&
+                SUCCEEDED(ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b),
+                                                         ID3D10Blob_GetBufferSize(b), NULL, &ps))) {
+                InterlockedIncrement(&g_spec_built);
+                snprintf(tmp, sizeof(tmp), "%s.%lu.tmp", p, (unsigned long)GetCurrentProcessId());
+                f = fopen(tmp, "wb");
+                if (f) {
+                    size_t sz = ID3D10Blob_GetBufferSize(b);
+                    int ok = fwrite(ID3D10Blob_GetBufferPointer(b), 1, sz, f) == sz;
+                    ok = fclose(f) == 0 && ok;
+                    if (!ok || !MoveFileExA(tmp, p, MOVEFILE_REPLACE_EXISTING)) DeleteFileA(tmp);
+                }
+            } else {
+                ps = NULL;
+                fprintf(stderr, "[hw] Zugeschnittener Shader %016llx: %s\n", (unsigned long long)s->hash,
+                        err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
+            }
+            if (b) ID3D10Blob_Release(b);
+            if (err) ID3D10Blob_Release(err);
+            free(txt);
+        }
+    }
+    s->ps = ps;
+    InterlockedExchange(&s->state, ps ? 2 : -1);
+}
+
+static DWORD WINAPI spec_thread(LPVOID arg)
+{
+    (void)arg;
+    while (!g_spec_stop) {
+        int i = -1;
+        EnterCriticalSection(&g_spec_cs);
+        if (g_spec_qr != g_spec_qw) i = g_spec_q[g_spec_qr++ % SPEC_N];
+        LeaveCriticalSection(&g_spec_cs);
+        if (i >= 0) spec_build(&g_spec[i]);
+        else WaitForSingleObject(g_spec_ev, INFINITE);
+    }
+    SetEvent(g_spec_ev);             /* naechsten Thread wecken */
+    return 0;
+}
+
+static void spec_queue(HwSpec *s)
+{
+    int i;
+    s->state = 1;
+    if (g_filt_sync) { spec_build(s); return; }
+    if (!g_spec_ev) {
+        InitializeCriticalSection(&g_spec_cs);
+        g_spec_stop = 0;
+        g_spec_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+        for (i = 0; i < SPEC_THREADS; i++) {
+            g_spec_thr[i] = CreateThread(NULL, 0, spec_thread, NULL, 0, NULL);
+            if (g_spec_thr[i]) SetThreadPriority(g_spec_thr[i], THREAD_PRIORITY_BELOW_NORMAL);
+        }
+    }
+    EnterCriticalSection(&g_spec_cs);
+    g_spec_q[g_spec_qw++ % SPEC_N] = (int)(s - g_spec);
+    LeaveCriticalSection(&g_spec_cs);
+    SetEvent(g_spec_ev);
+}
+
+static void spec_release(void)
+{
+    int i;
+    if (g_spec_ev) {
+        InterlockedExchange(&g_spec_stop, 1);
+        SetEvent(g_spec_ev);
+        for (i = 0; i < SPEC_THREADS; i++)
+            if (g_spec_thr[i]) {
+                WaitForSingleObject(g_spec_thr[i], INFINITE);
+                CloseHandle(g_spec_thr[i]);
+                g_spec_thr[i] = NULL;
+            }
+        CloseHandle(g_spec_ev);
+        g_spec_ev = NULL;
+        DeleteCriticalSection(&g_spec_cs);
+    }
+    for (i = 0; i < SPEC_N; i++)
+        if (g_spec[i].ps) ID3D11PixelShader_Release(g_spec[i].ps);
+    memset(g_spec, 0, sizeof(g_spec));
+    g_spec_n = 0;
+    g_spec_qr = g_spec_qw = 0;
+    g_spec_cur = NULL;
+    g_spec_filt = -1;
+}
+
+/* Shader zum Zustand des Batches oder NULL (noch nicht fertig, aus). */
+static ID3D11PixelShader *spec_get(int filt)
+{
+    HwSpec *s;
+    if (!g_spec_on) return NULL;
+    if (g_spec_cur == NULL || g_spec_serial != g_begin_serial || g_spec_filt != filt) {
+        uint32_t w[SPEC_W], i;
+        uint64_t h;
+        spec_key(w, filt);
+        h = fnv1a((const unsigned char *)w, sizeof(w));
+        if (h == 0u) h = 1u;
+        for (i = (uint32_t)h & (SPEC_N - 1u); g_spec[i].hash != 0u; i = (i + 1u) & (SPEC_N - 1u))
+            if (g_spec[i].hash == h && memcmp(g_spec[i].w, w, sizeof(w)) == 0) break;
+        s = &g_spec[i];
+        if (s->hash == 0u) {
+            if (g_spec_n >= SPEC_MAX) return NULL;
+            g_spec_n++;
+            memcpy(s->w, w, sizeof(w));
+            s->hash = h;
+            s->first = g_list_serial;
+        }
+        g_spec_cur = s;
+        g_spec_serial = g_begin_serial;
+        g_spec_filt = filt;
+    }
+    s = g_spec_cur;
+    if (s->state == 0) {
+        /* Eine Textur ohne neu gezeichnete Fassung bekommt sie meist gleich;
+           die Zwischenform lohnt das Uebersetzen nur, wenn sie bleibt. */
+        int i, wait = 0;
+        if (filt && g_texfilter == HW_TEXFILTER_NET)
+            for (i = 0; i < 3; i++) wait |= (s->w[25 + i] & 0x8002u) == 2u;
+        if (!wait || g_list_serial - s->first >= SPEC_WAIT) spec_queue(s);
+    }
+    return s->state == 2 ? s->ps : NULL;
+}
+
+void hw_set_specialized(int on)
+{
+    hw_lock_enter();
+    if (g_ready) pend_flush();
+    g_spec_on = on != 0;
+    hw_lock_leave();
+}
+
+void hw_specialized_stats(int *states, int *built, int *loaded)
+{
+    *states = g_spec_n;
+    *built = (int)g_spec_built;
+    *loaded = (int)g_spec_loaded;
+}
+
 static int hr_active(void)
 {
     if (g_scale > 1 && g_cur_surf != NULL && !g_cur_surf->shown) {
@@ -4349,6 +4705,7 @@ void hw_set_texture_filter(int mode)
         /* laufenden Batch noch mit dem alten Filter zeichnen */
         if (g_ready) pend_flush();
         g_texfilter = mode;
+        g_spec_cur = NULL;
     }
     /* nur bei interner Aufloesung gebraucht: dann sofort im Hintergrund
        uebersetzen */
@@ -4520,6 +4877,7 @@ static void pend_flush(void)
     UINT n = (UINT)g_pend_n;
     const HwVertex *src = g_pend;
     int hires, k, nl, layered;
+    ID3D11PixelShader *spec;
     UINT base, nx = (UINT)g_midx_n;
 
     g_midx_n = 0;
@@ -4566,6 +4924,7 @@ static void pend_flush(void)
     if (hires) aa_batch(g_cur_surf, src, n);
     base = g_vb_pos;
     if (!layered) nl = 1;
+    spec = NULL;
     /* Erst alle Schichten nativ, dann (M17) alle in interner Aufloesung:
        die beiden Ziele sind unabhaengig, je Ziel bleibt die Reihenfolge.
        Die Ueberschneidungspruefung laeuft nativ; die Momentaufnahme des
@@ -4577,6 +4936,8 @@ static void pend_flush(void)
         if (hires) hr_bind(k);
         if (k >= 2) mid_bind(k - 2);
         if (filt) filt_bind(1);
+        if (k == 1) spec = spec_get(filt);
+        if (k >= 1 && spec) ID3D11DeviceContext_PSSetShader(g_ctx, spec, NULL, 0);
         for (l = 1; l <= nl; l++) {
             UINT v0 = 0, vn = n;
             if (layered && nl > 1) {
@@ -4615,6 +4976,7 @@ static void pend_flush(void)
             ID3D11DeviceContext_Draw(g_ctx, nx, base + n);
         }
         if (filt) filt_bind(0);
+        else if (k >= 1 && spec) ID3D11DeviceContext_PSSetShader(g_ctx, g_ps, NULL, 0);
         if (k >= 2) mid_bind(-1);
     }
     g_vb_pos += n + nx;

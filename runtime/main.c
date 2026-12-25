@@ -979,7 +979,11 @@ int main(int argc, char **argv) {
                      bottom.format & 7u);
             win_status(line, 1);
             if (frames % 300 == 0) {
+                int spn, spb, spl;
                 printf("[port] %s\n", line);
+                hw_specialized_stats(&spn, &spb, &spl);
+                if (spn) printf("[hw] Zugeschnittene Shader: %d Zustaende, %d uebersetzt, %d aus dem Plattencache\n",
+                                spn, spb, spl);
                 /* Diagnose (HLE_STALLDUMP): letzte Bloecke je Gast-Thread,
                    um einen Haenger ohne IPC zu lokalisieren. */
                 /* Nur bei Stillstand (Gast-Zaehler seit der letzten Pruefung

@@ -2361,6 +2361,87 @@ static void test_antialias(ArmCpu *c)
     hw_set_scale(1);
 }
 
+/* Dieselbe Szene in interner Aufloesung: allgemeiner gegen zugeschnittenen
+ * Pixelshader. diff = groesste Kanalabweichung, any = Bild nicht leer. */
+static void spec_scene(ArmCpu *c, const char *name, SceneFn fn, uint32_t fmt, int depth_fmt,
+                       int w, int h, int filt, int tol)
+{
+    static unsigned char hd[2][64 * 64 * 4 * 9], out[64 * 64 * 4];
+    int k, i, sw = 0, sh = 0, diff = 0, bad = 0, any = 0, ok = 1;
+    const uint32_t dfmt = fmt == 3u ? 2u : fmt;      /* RGB565: Ziel 3, Anzeige 2 */
+    char msg[160];
+    hw_set_texture_filter(filt);
+    for (k = 0; k < 2; k++) {
+        hw_set_specialized(k);
+        hw_invalidate_guest();
+        render(c, fn, 1, out, w * h * bpp_of(fmt), fmt, depth_fmt, w, h);
+        /* macht das Ziel zum Bildschirminhalt (nur dann intern gezeichnet) */
+        hw_display_transfer(c->mem + FB, c->mem + TF_DISP, ((uint32_t)h << 16) | (uint32_t)w,
+                            ((uint32_t)h << 16) | (uint32_t)w, dfmt << 8 | dfmt << 12,
+                            (uint32_t)(w * h * bpp_of(fmt)));
+        render(c, fn, 1, out, w * h * bpp_of(fmt), fmt, depth_fmt, w, h);
+        ok &= hw_surface_read(c->mem + FB, hd[k], (int)sizeof(hd[k]), &sw, &sh) && sw == 3 * w && sh == 3 * h;
+    }
+    for (i = 0; ok && i < sw * sh * 4; i++) {
+        int d = abs((int)hd[0][i] - (int)hd[1][i]);
+        if (d > diff) diff = d;
+        bad += d > tol;
+        any |= hd[1][i];
+    }
+    snprintf(msg, sizeof(msg), "Zugeschnitten, %s, Filter %s: wie allgemein (hoechstens %d, %d darueber)",
+             name, hw_texture_filter_name(filt), diff, bad);
+    check(ok && any && bad == 0, msg);
+}
+
+static void test_specialized(ArmCpu *c)
+{
+    static const struct { const char *n; SceneFn f; uint32_t fmt; int d, w, h, tol; } sc[] = {
+        { "A", scene_a, 0u, 0, 16, 16, 0 }, { "C", scene_c, 0u, 0, 16, 16, 0 },
+        { "D", scene_d, 3u, 0, 16, 16, 0 }, { "F", scene_f, 0u, 0, 16, 16, 0 },
+        { "G", scene_g, 0u, 0, 16, 16, 0 }, { "H", scene_h, 0u, 0, 16, 16, 0 },
+        { "J", scene_j, 0u, 0, 16, 16, 0 }, { "K", scene_k, 0u, 0, 16, 16, 0 },
+        { "M", scene_m, 0u, 3, 16, 16, 0 }, { "N", scene_n, 0u, 0, 16, 16, 1 },
+        { "O", scene_o, 0u, 0, 16, 16, 0 }, { "P", scene_p, 0u, 0, 16, 16, 0 },
+        { "L0", scene_lit0, 0u, 0, 32, 32, 1 }, { "L1", scene_lit1, 0u, 0, 32, 32, 1 },
+        { "L2", scene_lit2, 0u, 0, 32, 32, 1 }, { "L3", scene_lit3, 0u, 0, 32, 32, 1 },
+        { "L4", scene_lit4, 0u, 0, 32, 32, 1 }, { "L5", scene_lit5, 0u, 0, 32, 32, 1 }
+    };
+    int i, f, n, b, l;
+    hw_set_antialias(0);
+    hw_set_scale(3);
+    hw_texture_filter_sync(1);
+    for (i = 0; i < (int)(sizeof(sc) / sizeof(sc[0])); i++)
+        for (f = 0; f < 2; f++)
+            spec_scene(c, sc[i].n, sc[i].f, sc[i].fmt, sc[i].d, sc[i].w, sc[i].h,
+                       f ? HW_TEXFILTER_LINEAR : HW_TEXFILTER_NONE, sc[i].tol);
+    /* "sharp" gegen von Hand (float64) gerechnete Werte: Rot in Szene F,
+       Zeile 2, Spalten 20..24; ungeschaerft waeren es 50 53 56 59 62. */
+    {
+        static const int want[5] = { 49, 51, 54, 57, 60 };
+        static unsigned char hd[48 * 48 * 4], out[1024];
+        int w = 0, h = 0, off = 0;
+        hw_set_specialized(1);
+        hw_set_texture_filter(HW_TEXFILTER_SHARP);
+        for (i = 0; i < 2; i++) {
+            hw_invalidate_guest();
+            render(c, scene_f, 1, out, 1024, 0u, 0, 16, 16);
+            hw_display_transfer(c->mem + FB, c->mem + TF_DISP, (16u << 16) | 16u, (16u << 16) | 16u, 0u, 1024u);
+        }
+        check(hw_surface_read(c->mem + FB, hd, (int)sizeof(hd), &w, &h) && w == 48, "Zugeschnitten: sharp lesbar");
+        for (i = 0; i < 5; i++) {
+            int d = abs((int)hd[(2 * 48 + 20 + i) * 4] - want[i]);
+            if (d > off) off = d;
+        }
+        check(off == 0, "Zugeschnitten: sharp wie nachgerechnet");
+    }
+    hw_specialized_stats(&n, &b, &l);
+    printf("     %d Zustaende, %d uebersetzt, %d aus dem Plattencache\n", n, b, l);
+    check(n > 20 && b + l == n, "Zugeschnitten: jeder Zustand hat seinen Shader");
+    hw_set_specialized(1);
+    hw_set_texture_filter(HW_TEXFILTER_NONE);
+    hw_set_scale(1);
+}
+
 static void test_texture_filter(ArmCpu *c)
 {
     static unsigned char g1[1024], g4n[1024], g4x[1024], g4l[1024], g4s[1024];
@@ -3162,6 +3243,7 @@ int main(int argc, char **argv) {
     test_blend_edges(&c);
     test_antialias(&c);
     test_texture_filter(&c);
+    test_specialized(&c);
     test_async();
     test_async_gpu();
     test_async_xfer();
