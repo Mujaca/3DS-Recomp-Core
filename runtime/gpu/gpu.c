@@ -3614,7 +3614,7 @@ static int p_hw_begin(ArmCpu *c)
 static void p_ip_edge_tri(ArmCpu *c, const PicaVertex v[3])
 {
     HwVertex out[3];
-    int k, i, side;
+    int k, i, side, jump = 0;
     float det;
     /* in beiden Bildern ganz auf derselben Seite ausserhalb: unsichtbar */
     for (side = 0; side < 4; side++) {
@@ -3626,17 +3626,19 @@ static void p_ip_edge_tri(ArmCpu *c, const PicaVertex v[3])
     }
     if (v[0].pos[3] <= 0.0f && v[1].pos[3] <= 0.0f && v[2].pos[3] <= 0.0f) return;
     /* Sprung: falsch zugeordnet, etwa zwei gleiche Baeume links und rechts
-       ausserhalb, die gemittelt mitten im Bild staenden. Weit draussen
-       (Boden unter der Kamera) sind groessere Wege normal. */
-    for (k = 0; k < 3; k++)
-        for (i = 0; i < 2; i++) {
-            float a, b, lim;
-            if (v[k].pos[3] <= 1e-5f || v[k].prev[3] <= 1e-5f) continue;
-            a = v[k].pos[i] / v[k].pos[3];
-            b = v[k].prev[i] / v[k].prev[3];
-            lim = fabsf(a) < fabsf(b) ? fabsf(a) : fabsf(b);
-            if (fabsf(a - b) > 0.6f * (lim > 1.0f ? lim : 1.0f)) return;
-        }
+       ausserhalb, die gemittelt mitten im Bild staenden. Verglichen wird der
+       Weg mit der Entfernung (vor dem Teilen durch w): dicht an und hinter
+       der Kamera springen Ecken auf dem Bildschirm beliebig weit, obwohl sie
+       sich kaum bewegen (Meer beim Drehen der Kamera). Bei einem Sprung
+       bleibt das Dreieck an seinem jetzigen Platz stehen; ganz weglassen
+       risse ein Loch. */
+    for (k = 0; k < 3; k++) {
+        const float *a = v[k].pos, *b = v[k].prev;
+        float la = fmaxf(fabsf(a[3]), fmaxf(fabsf(a[0]), fabsf(a[1])));
+        float lb = fmaxf(fabsf(b[3]), fmaxf(fabsf(b[0]), fabsf(b[1])));
+        float d = fmaxf(fabsf(a[3] - b[3]), fmaxf(fabsf(a[0] - b[0]), fabsf(a[1] - b[1])));
+        if (!(d <= 0.6f * fminf(la, lb))) jump = 1;
+    }
     if (!p_hw_begin(c)) return;
     det = v[0].pos[0] * (v[1].pos[1] * v[2].pos[3] - v[2].pos[1] * v[1].pos[3]) -
           v[0].pos[1] * (v[1].pos[0] * v[2].pos[3] - v[2].pos[0] * v[1].pos[3]) +
@@ -3645,7 +3647,7 @@ static void p_ip_edge_tri(ArmCpu *c, const PicaVertex v[3])
     for (k = 0; k < 3; k++) {
         HwVertex *o = &out[k];
         memcpy(o->pos, v[k].pos, sizeof(o->pos));
-        memcpy(o->prev, v[k].prev, sizeof(o->prev));
+        memcpy(o->prev, jump ? v[k].pos : v[k].prev, sizeof(o->prev));
         memcpy(o->color, v[k].color, sizeof(o->color));
         memcpy(o->uv, v[k].uv, sizeof(o->uv));
         memcpy(o->quat, v[k].quat, sizeof(o->quat));
@@ -3654,7 +3656,7 @@ static void p_ip_edge_tri(ArmCpu *c, const PicaVertex v[3])
         if (p_regs[0x80] & (1u << 13)) memcpy(o->uv[2], v[k].uv[1], sizeof(o->uv[2]));
         for (i = 0; i < 4; i++) {
             float d = v[k].puv[i >> 1][i & 1] - v[k].uv[i >> 1][i & 1];
-            o->puv[i >> 1][i & 1] = fabsf(d) < 0.02f ? v[k].puv[i >> 1][i & 1] : v[k].uv[i >> 1][i & 1];
+            o->puv[i >> 1][i & 1] = !jump && fabsf(d) < 0.02f ? v[k].puv[i >> 1][i & 1] : v[k].uv[i >> 1][i & 1];
         }
     }
     hw_triangle_mid(out);
