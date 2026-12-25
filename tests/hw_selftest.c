@@ -2399,9 +2399,12 @@ static void test_specialized(ArmCpu *c)
         { "A", scene_a, 0u, 0, 16, 16, 0 }, { "C", scene_c, 0u, 0, 16, 16, 0 },
         { "D", scene_d, 3u, 0, 16, 16, 0 }, { "F", scene_f, 0u, 0, 16, 16, 0 },
         { "G", scene_g, 0u, 0, 16, 16, 0 }, { "H", scene_h, 0u, 0, 16, 16, 0 },
-        { "J", scene_j, 0u, 0, 16, 16, 0 }, { "K", scene_k, 0u, 0, 16, 16, 0 },
+        { "J", scene_j, 0u, 0, 16, 16, 1 }, { "K", scene_k, 0u, 0, 16, 16, 0 },
         { "M", scene_m, 0u, 3, 16, 16, 0 }, { "N", scene_n, 0u, 0, 16, 16, 1 },
         { "O", scene_o, 0u, 0, 16, 16, 0 }, { "P", scene_p, 0u, 0, 16, 16, 0 },
+        { "Q", scene_q, 0u, 0, 16, 16, 0 }, { "R", scene_r, 0u, 2, 16, 16, 0 },
+        { "Z", scene_z, 0u, 3, 16, 16, 1 }, { "X0", scene_x0, 0u, 0, 16, 16, 3 },
+        { "S", scene_s, 0u, 0, 32, 32, 9 },
         { "L0", scene_lit0, 0u, 0, 32, 32, 1 }, { "L1", scene_lit1, 0u, 0, 32, 32, 1 },
         { "L2", scene_lit2, 0u, 0, 32, 32, 1 }, { "L3", scene_lit3, 0u, 0, 32, 32, 1 },
         { "L4", scene_lit4, 0u, 0, 32, 32, 1 }, { "L5", scene_lit5, 0u, 0, 32, 32, 1 }
@@ -2414,6 +2417,34 @@ static void test_specialized(ArmCpu *c)
         for (f = 0; f < 2; f++)
             spec_scene(c, sc[i].n, sc[i].f, sc[i].fmt, sc[i].d, sc[i].w, sc[i].h,
                        f ? HW_TEXFILTER_LINEAR : HW_TEXFILTER_NONE, sc[i].tol);
+    /* Szene Y: alle Kanten auf Pixelgrenzen, das interne Bild ist also genau
+       das vergroesserte Gastbild (48 Schichten: hoechstens zwei Stufen). */
+    for (f = 0; f < 2; f++) {
+        static unsigned char hd[96 * 96 * 4], out[32 * 32 * 4];
+        int w = 0, h = 0, off = 0, bad = 0, ok, x, y;
+        hw_set_specialized(f);
+        hw_set_texture_filter(HW_TEXFILTER_NONE);
+        for (i = 0; i < 2; i++) {
+            hw_invalidate_guest();
+            render(c, scene_y, 1, out, (int)sizeof(out), 0u, 0, 32, 32);
+            hw_display_transfer(c->mem + FB, c->mem + TF_DISP, (32u << 16) | 32u, (32u << 16) | 32u, 0u, 4096u);
+        }
+        ok = hw_surface_read(c->mem + FB, hd, (int)sizeof(hd), &w, &h) && w == 96 && h == 96;
+        for (y = 0; ok && y < 96; y++)
+            for (x = 0; x < 96; x++) {
+                /* Pixelmitte des Blocks = nativer Wert */
+                const unsigned char *a = hd + (y * 96 + x) * 4;
+                const unsigned char *b = hd + ((y / 3 * 3 + 1) * 96 + x / 3 * 3 + 1) * 4;
+                for (i = 0; i < 4; i++) {
+                    int d = abs((int)a[i] - (int)b[i]);
+                    if (d > off) off = d;
+                    bad += d > 2;
+                }
+            }
+        printf("     Szene Y %s: groesste Abweichung im Block %d, %d Werte ueber 2\n",
+               f ? "zugeschnitten" : "allgemein", off, bad);
+        if (f) check(ok && bad == 0, "Zugeschnitten: ueberlappende Schichten in Reihenfolge");
+    }
     /* "sharp" gegen von Hand (float64) gerechnete Werte: Rot in Szene F,
        Zeile 2, Spalten 20..24; ungeschaerft waeren es 50 53 56 59 62. */
     {

@@ -104,6 +104,12 @@ static ID3D11InputLayout *g_layout;
 /* Zwischenbilder (hw_set_interp): eigener Vertex-Shader mit der Lage im
  * vorigen Bild, Anteil in g_mid_cb. */
 static ID3D11VertexShader *g_vs_mid;
+static ID3D11VertexShader *g_vs_fz[2];   /* HW_FIXZ: neues Bild, Zwischenbilder */
+static ID3D11RasterizerState *g_rs_fz;   /* wie g_rs, Tiefe klemmen statt schneiden */
+static ID3D11Buffer *g_fz_cb;
+static float g_fz_v[2];
+static int g_fz_ok;
+static float g_bs_bf[4];                 /* Mischkonstante zu g_bs */
 static ID3D11InputLayout *g_layout_mid;
 static ID3D11Buffer *g_mid_cb[HW_INTERP_MAX];
 static int g_mid_n, g_mid_cb_n = -1;
@@ -681,10 +687,21 @@ static const char *k_hlsl =
     "struct VSOut { float4 pos : SV_Position; float4 col : COLOR0;\n"
     "               float2 uv0 : TEXCOORD0; float2 uv1 : TEXCOORD1; float2 uv2 : TEXCOORD2;\n"
     "               float4 quat : TEXCOORD3; float4 vt : TEXCOORD4; };\n"
+    /* HW_FIXZ (nur interner Durchgang mit zugeschnittenem Shader): die
+       PICA-Tiefe entsteht schon an den Ecken und nicht je Pixel (SV_Depth),
+       so verwirft die Grafikkarte Verdecktes vor dem Pixelshader. */
+    "#ifdef HW_FIXZ\n"
+    "struct PSOut { float4 col : SV_Target0; };\n"
+    "cbuffer FixzCB : register(b5) { float4 k_fixz; };\n"
+    "#else\n"
     "struct PSOut { float4 col : SV_Target0; float4 dep : SV_Target1; float d : SV_Depth; };\n"
+    "#endif\n"
     "VSOut VSMain(VSIn i) {\n"
     "  VSOut o;\n"
     "  o.pos = float4(i.pos.x, -i.pos.y, -i.pos.z, i.pos.w);\n"
+    "#ifdef HW_FIXZ\n"
+    "  o.pos.z = i.pos.z * k_fixz.x + i.pos.w * k_fixz.y;\n"
+    "#endif\n"
     "  o.col = i.col;\n"
     "  o.uv0 = i.uv0; o.uv1 = i.uv1; o.uv2 = i.uv2;\n"
     "  o.quat = i.quat; o.vt = i.vt;\n"
@@ -1469,7 +1486,11 @@ static const char *k_hlsl =
     "    uint r = (uint)floor(saturate(k_param2.y) * 255.0 + 0.5);\n"
     "    if (!pica_cmp((uint)k_param2.x, res.a, r)) discard;\n"
     "  }\n"
+    "#ifdef HW_FIXZ\n"
+    "  float d = i.pos.z;\n"
+    "#else\n"
     "  float d = (0.0 - i.pos.z) * k_param.x + k_param.y;\n"
+    "#endif\n"
     "  d = saturate(d);\n"
     "  float dq = (k_param.z > 0.0) ? floor(d * k_param.z) / k_param2.z : d;\n"
     "  if (k_fog.x == 5u) {\n"
@@ -1511,8 +1532,10 @@ static const char *k_hlsl =
     "    }\n"
     "  }\n"
     "  o.col = float4(res.rgb, res.a) / 255.0;\n"
+    "#ifndef HW_FIXZ\n"
     "  o.dep = float4(dq, dq, dq, 1.0);\n"
     "  o.d = dq;\n"
+    "#endif\n"
     "  return o;\n"
     "}\n";
 
@@ -2243,6 +2266,39 @@ upload:
     return 1;
 }
 
+/* Eckpunkt-Shader mit fertiger Tiefe; ohne sie bleibt nur SV_Depth. */
+static void fz_init(const D3D11_RASTERIZER_DESC *base)
+{
+    static const D3D_SHADER_MACRO defs[2][3] = {
+        { { "HW_FIXZ", "1" }, { NULL, NULL }, { NULL, NULL } },
+        { { "HW_FIXZ", "1" }, { "HW_MIDVS", "1" }, { NULL, NULL } } };
+    D3D11_RASTERIZER_DESC rd = *base;
+    D3D11_BUFFER_DESC bd;
+    int i;
+    g_fz_ok = 1;
+    for (i = 0; i < 2; i++) {
+        ID3DBlob *b = NULL, *err = NULL;
+        if (FAILED(g_pfn_d3d_compile(k_hlsl, strlen(k_hlsl), "pica_hw_fz", defs[i], NULL,
+                                     i ? "VSMid" : "VSMain", "vs_5_0", 0, 0, &b, &err)) ||
+            FAILED(ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(b),
+                                                   ID3D10Blob_GetBufferSize(b), NULL, &g_vs_fz[i]))) {
+            g_fz_ok = 0;
+            if (err) fprintf(stderr, "[hw] VS FIXZ: %s\n", (char *)ID3D10Blob_GetBufferPointer(err));
+        }
+        if (b) ID3D10Blob_Release(b);
+        if (err) ID3D10Blob_Release(err);
+    }
+    rd.DepthClipEnable = FALSE;
+    memset(&bd, 0, sizeof(bd));
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    g_fz_v[0] = g_fz_v[1] = 1e30f;
+    if (FAILED(ID3D11Device_CreateRasterizerState(g_dev, &rd, &g_rs_fz)) ||
+        FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_fz_cb))) g_fz_ok = 0;
+}
+
 static int init_pipeline(void) {
     D3D11_INPUT_ELEMENT_DESC elems[7];
     ID3DBlob *vsb = NULL, *psb = NULL, *err = NULL;
@@ -2388,6 +2444,7 @@ static int init_pipeline(void) {
     rd.DepthClipEnable = TRUE;
     rd.ScissorEnable = TRUE;
     if (FAILED(ID3D11Device_CreateRasterizerState(g_dev, &rd, &g_rs))) return 0;
+    fz_init(&rd);
 
     memset(&ds, 0, sizeof(ds));
     ds.DepthEnable = FALSE;
@@ -2470,6 +2527,7 @@ int hw_init(const char *driver) {
     return 1;
 }
 
+static void hb_release(void);
 void hw_shutdown(void) {
     int i;
     for (i = 0; i < HW_TEX_CACHE_N; i++) {
@@ -2493,6 +2551,11 @@ void hw_shutdown(void) {
     if (g_bs) { ID3D11BlendState_Release(g_bs); g_bs = NULL; }
     if (g_dss) { ID3D11DepthStencilState_Release(g_dss); g_dss = NULL; }
     if (g_rs) { ID3D11RasterizerState_Release(g_rs); g_rs = NULL; }
+    if (g_rs_fz) { ID3D11RasterizerState_Release(g_rs_fz); g_rs_fz = NULL; }
+    if (g_fz_cb) { ID3D11Buffer_Release(g_fz_cb); g_fz_cb = NULL; }
+    for (i = 0; i < 2; i++)
+        if (g_vs_fz[i]) { ID3D11VertexShader_Release(g_vs_fz[i]); g_vs_fz[i] = NULL; }
+    hb_release();
     if (g_cb) { ID3D11Buffer_Release(g_cb); g_cb = NULL; }
     if (g_lcb) { ID3D11Buffer_Release(g_lcb); g_lcb = NULL; }
     if (g_vb) { ID3D11Buffer_Release(g_vb); g_vb = NULL; }
@@ -4199,6 +4262,102 @@ static HANDLE g_spec_ev, g_spec_thr[SPEC_THREADS];
 static volatile LONG g_spec_stop;
 static volatile LONG g_spec_built, g_spec_loaded;
 
+/* Mischen der internen Aufloesung in der festen Einheit der Grafikkarte: ohne
+ * Momentaufnahme des Ziels und ohne Schichten. Hoechstens eine Stufe neben
+ * der PICA-Rundung, darum nie im nativen Durchgang. Nicht dabei: LogicOp,
+ * Min/Max (PICA rechnet dort mit Faktoren) und gemischte Konstanten. */
+#define HB_N 64
+static struct { uint32_t key; ID3D11BlendState *bs; } g_hb[HB_N];
+static int g_hb_n;
+
+static void hb_release(void)
+{
+    int i;
+    for (i = 0; i < g_hb_n; i++) if (g_hb[i].bs) ID3D11BlendState_Release(g_hb[i].bs);
+    g_hb_n = 0;
+}
+
+static int hb_possible(const HwDrawState *st)
+{
+    uint32_t a = st->blend_src_rgb & 0xFu, b = st->blend_dst_rgb & 0xFu;
+    if (!pica_shader_blend(st) || st->blend_eq_rgb >= 3u || st->blend_eq_a >= 3u) return 0;
+    return !(((a == 10u || a == 11u) && (b == 12u || b == 13u)) ||
+             ((b == 10u || b == 11u) && (a == 12u || a == 13u)));
+}
+
+static ID3D11BlendState *hb_state(const HwDrawState *st, float bf[4])
+{
+    static const D3D11_BLEND rgb[16] = {
+        D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_SRC_COLOR, D3D11_BLEND_INV_SRC_COLOR,
+        D3D11_BLEND_DEST_COLOR, D3D11_BLEND_INV_DEST_COLOR, D3D11_BLEND_SRC_ALPHA,
+        D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_DEST_ALPHA, D3D11_BLEND_INV_DEST_ALPHA,
+        D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_BLEND_FACTOR,
+        D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_SRC_ALPHA_SAT, D3D11_BLEND_SRC_COLOR };
+    static const D3D11_BLEND alp[16] = {
+        D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA,
+        D3D11_BLEND_DEST_ALPHA, D3D11_BLEND_INV_DEST_ALPHA, D3D11_BLEND_SRC_ALPHA,
+        D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_DEST_ALPHA, D3D11_BLEND_INV_DEST_ALPHA,
+        D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_BLEND_FACTOR,
+        D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA };
+    static const D3D11_BLEND_OP op[3] = { D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_SUBTRACT,
+                                          D3D11_BLEND_OP_REV_SUBTRACT };
+    uint32_t a = st->blend_src_rgb & 0xFu, b = st->blend_dst_rgb & 0xFu;
+    uint32_t c = st->blend_src_a & 0xFu, d = st->blend_dst_a & 0xFu;
+    uint32_t mask = st->color_write_enable ? (st->color_write_mask & 0xFu) : 0u;
+    uint32_t key = 1u << 31 | a | b << 4 | c << 8 | d << 12 | st->blend_eq_rgb << 16 |
+                   st->blend_eq_a << 18 | mask << 20;
+    int i, ca = a == 12u || a == 13u || b == 12u || b == 13u;
+    D3D11_BLEND_DESC bl;
+    for (i = 0; i < 4; i++)
+        bf[i] = (float)((st->blend_const >> (ca ? 24 : 8 * i)) & 0xFFu) / 255.0f;
+    for (i = 0; i < g_hb_n; i++) if (g_hb[i].key == key) return g_hb[i].bs;
+    if (g_hb_n >= HB_N) return NULL;
+    memset(&bl, 0, sizeof(bl));
+    bl.RenderTarget[0].BlendEnable = TRUE;
+    bl.RenderTarget[0].SrcBlend = rgb[a];
+    bl.RenderTarget[0].DestBlend = rgb[b];
+    bl.RenderTarget[0].BlendOp = op[st->blend_eq_rgb];
+    bl.RenderTarget[0].SrcBlendAlpha = alp[c];
+    bl.RenderTarget[0].DestBlendAlpha = alp[d];
+    bl.RenderTarget[0].BlendOpAlpha = op[st->blend_eq_a];
+    bl.RenderTarget[0].RenderTargetWriteMask = (UINT8)mask;    /* R,G,B,A = Bit 0..3 */
+    g_hb[g_hb_n].key = key;
+    if (FAILED(ID3D11Device_CreateBlendState(g_dev, &bl, &g_hb[g_hb_n].bs))) g_hb[g_hb_n].bs = NULL;
+    return g_hb[g_hb_n++].bs;
+}
+
+/* Bindungen zum zugeschnittenen Shader im Durchgang k >= 1: Tiefe aus den
+ * Ecken, Mischen in der festen Einheit (bs). */
+static void fz_bind(int k, ID3D11BlendState *bs, const float bf[4])
+{
+    if (g_fz_ok) {
+        const HwDrawState *st = &g_state;
+        /* D24 liegt als Gleitkomma mit Skala 2^24 vor (siehe set_constants) */
+        float s = st->depth_format == 0u || st->depth_format == 3u ? 1.0f : 16777215.0f / 16777216.0f;
+        float v[4] = { st->depth_range * s, st->depth_near * s, 0.0f, 0.0f };
+        if (v[0] != g_fz_v[0] || v[1] != g_fz_v[1]) {
+            D3D11_MAPPED_SUBRESOURCE m;
+            if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_fz_cb, 0,
+                                                  D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+                memcpy(m.pData, v, sizeof(v));
+                ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_fz_cb, 0);
+                g_fz_v[0] = v[0]; g_fz_v[1] = v[1];
+            }
+        }
+        ID3D11DeviceContext_VSSetShader(g_ctx, g_vs_fz[k >= 2], NULL, 0);
+        ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 5, 1, &g_fz_cb);
+        ID3D11DeviceContext_RSSetState(g_ctx, g_rs_fz);
+    }
+    if (bs) ID3D11DeviceContext_OMSetBlendState(g_ctx, bs, bf, 0xFFFFFFFFu);
+}
+
+static void fz_unbind(int blend)
+{
+    ID3D11DeviceContext_VSSetShader(g_ctx, g_vs, NULL, 0);
+    ID3D11DeviceContext_RSSetState(g_ctx, g_rs);
+    if (blend) ID3D11DeviceContext_OMSetBlendState(g_ctx, g_bs, g_bs_bf, 0xFFFFFFFFu);
+}
+
 static void spec_key(uint32_t w[SPEC_W], int filt)
 {
     const HwDrawState *st = &g_state;
@@ -4224,7 +4383,9 @@ static void spec_key(uint32_t w[SPEC_W], int filt)
                          (g_up_srv[i] ? 1u : 0u) << 15;
     }
     if (st->alpha_test) w[28] = 1u | (st->alpha_func & 7u) << 4;
-    if (pica_shader_blend(st)) {
+    if (hb_possible(st)) {
+        /* mischt die Grafikkarte (hb_state) */
+    } else if (pica_shader_blend(st)) {
         w[29] = 1u;
         w[30] = (st->blend_eq_rgb & 7u) | (st->blend_eq_a & 7u) << 4;
         w[31] = (st->blend_src_rgb & 0xFu) | (st->blend_dst_rgb & 0xFu) << 8;
@@ -4233,7 +4394,7 @@ static void spec_key(uint32_t w[SPEC_W], int filt)
         w[29] = (st->logic_op & 0xFu) << 4;
     }
     if ((st->fog_mode & 7) == 5) w[33] = 5u | (st->fog_flip ? 8u : 0u);
-    w[34] = filt ? 16u | (uint32_t)g_texfilter : 0u;
+    w[34] = (filt ? 16u | (uint32_t)g_texfilter : 0u) | (g_fz_ok ? 32u : 0u);
     if (g_lcb_last.cfg[3]) {
         w[35] = g_lcb_last.cfg[0];
         w[36] = (g_lcb_last.cfg[2] & 15u) | g_lcb_last.cfg[3] << 8;
@@ -4255,7 +4416,8 @@ static int spec_defs(const uint32_t w[SPEC_W], D3D_SHADER_MACRO d[SPEC_DEFS], ch
     int n = 0, i, j, o;
 #define SPD(NAME, ...) do { snprintf(txt[n], 512, __VA_ARGS__); d[n].Name = NAME; d[n].Definition = txt[n]; n++; } while (0)
     SPD("HW_SPEC", "1");
-    if (w[34]) SPD("HW_TEXFILTER", "1");
+    if (w[34] & 16u) SPD("HW_TEXFILTER", "1");
+    if (w[34] & 32u) SPD("HW_FIXZ", "1");
     for (i = 0; i < 4; i++) {
         for (j = 0, o = 0; j < 6; j++)
             o += snprintf(txt[n] + o, (size_t)(512 - o), "%suint4(%uu,0u,0u,0u)", j ? "," : "", w[6 * i + j]);
@@ -4878,7 +5040,9 @@ static void pend_flush(void)
     const HwVertex *src = g_pend;
     int hires, k, nl, layered;
     ID3D11PixelShader *spec;
-    UINT base, nx = (UINT)g_midx_n;
+    ID3D11BlendState *hb = NULL;
+    float hbf[4];
+    UINT base, no, nx = (UINT)g_midx_n;
 
     g_midx_n = 0;
 
@@ -4909,7 +5073,10 @@ static void pend_flush(void)
                    sizeof(HwVertex) * 3u);
         src = g_pend_sorted;
     }
-    if (g_vb_pos + n + nx > (UINT)HW_VB_CAP) {
+    /* Mischt die Grafikkarte selbst (hb_state), braucht der interne Durchgang
+       die urspruengliche Reihenfolge: zweite Fassung hinter den anderen. */
+    no = src != g_pend && hr_active() && hb_possible(&g_state) ? n : 0u;
+    if (g_vb_pos + n + nx + no > (UINT)HW_VB_CAP) {
         mode = D3D11_MAP_WRITE_DISCARD;
         g_vb_pos = 0;
     }
@@ -4917,6 +5084,7 @@ static void pend_flush(void)
         return;
     memcpy((HwVertex *)map.pData + g_vb_pos, src, sizeof(HwVertex) * (size_t)n);
     if (nx) memcpy((HwVertex *)map.pData + g_vb_pos + n, g_midx, sizeof(HwVertex) * (size_t)nx);
+    if (no) memcpy((HwVertex *)map.pData + g_vb_pos + n + nx, g_pend, sizeof(HwVertex) * (size_t)no);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_vb, 0);
     ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 1, &g_vb, &stride, &offset);
     ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4936,11 +5104,17 @@ static void pend_flush(void)
         if (hires) hr_bind(k);
         if (k >= 2) mid_bind(k - 2);
         if (filt) filt_bind(1);
-        if (k == 1) spec = spec_get(filt);
-        if (k >= 1 && spec) ID3D11DeviceContext_PSSetShader(g_ctx, spec, NULL, 0);
-        for (l = 1; l <= nl; l++) {
+        if (k == 1) {
+            spec = spec_get(filt);
+            if (spec && hb_possible(&g_state) && !(hb = hb_state(&g_state, hbf))) spec = NULL;
+        }
+        if (k >= 1 && spec) {
+            ID3D11DeviceContext_PSSetShader(g_ctx, spec, NULL, 0);
+            fz_bind(k, hb, hbf);
+        }
+        for (l = 1; l <= (k >= 1 && hb ? 1 : nl); l++) {
             UINT v0 = 0, vn = n;
-            if (layered && nl > 1) {
+            if (layered && nl > 1 && !(k >= 1 && hb)) {
                 /* nach der Sortierung: g_lay_cnt[l] = Ende von Schicht l */
                 v0 = 3u * (UINT)(l == 1 ? 0 : g_lay_cnt[l - 1]);
                 vn = 3u * (UINT)g_lay_cnt[l] - v0;
@@ -4950,7 +5124,7 @@ static void pend_flush(void)
                liest tshadow ausschliesslich an der eigenen Pixelposition). */
             const int rx0 = k ? g_lay_hr[l][0] : g_lay_x0[l], ry0 = k ? g_lay_hr[l][1] : g_lay_y0[l];
             const int rx1 = k ? g_lay_hr[l][2] : g_lay_x1[l], ry1 = k ? g_lay_hr[l][3] : g_lay_y1[l];
-            if (layered && rx1 >= rx0 && ry1 >= ry0) {
+            if (layered && !(k >= 1 && hb) && rx1 >= rx0 && ry1 >= ry0) {
                 ID3D11Texture2D *sh = (k >= 1) ? g_hr_shadow : g_color_shadow;
                 ID3D11Texture2D *rt = k == 0 ? g_color_tex : k == 1 ? g_cur_surf->ctex
                                              : g_cur_surf->mctex[k - 2];
@@ -4966,11 +5140,12 @@ static void pend_flush(void)
                                                               (ID3D11Resource *)rt, 0, &box);
                 }
             }
+            if (k >= 1 && hb && no) v0 = n + nx;
             ID3D11DeviceContext_Draw(g_ctx, vn, base + v0);
             if (k == 0) g_batches++;
         }
         if (k >= 2 && nx) {
-            if (g_shadow_on)
+            if (g_shadow_on && !hb)
                 ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)g_hr_shadow,
                                                  (ID3D11Resource *)g_cur_surf->mctex[k - 2]);
             ID3D11DeviceContext_Draw(g_ctx, nx, base + n);
@@ -4978,8 +5153,9 @@ static void pend_flush(void)
         if (filt) filt_bind(0);
         else if (k >= 1 && spec) ID3D11DeviceContext_PSSetShader(g_ctx, g_ps, NULL, 0);
         if (k >= 2) mid_bind(-1);
+        if (k >= 1 && spec) fz_unbind(hb != NULL);
     }
-    g_vb_pos += n + nx;
+    g_vb_pos += n + nx + no;
     /* Befehle frueh an die GPU uebergeben: sonst sammelt der Treiber die
        Draws der ganzen Kommandoliste und die GPU beginnt erst beim Map des
        Rueckschreibens (hw_flush_to_guest wartete dann die volle GPU-Zeit
@@ -5439,7 +5615,9 @@ static int hw_begin_draw_impl(const HwDrawState *st) {
             uint32_t v = ca_only ? ((st->blend_const >> 24) & 0xFFu)
                                  : ((st->blend_const >> (8u * bkey)) & 0xFFu);
             bf[bkey] = (float)v / 255.0f;
-        }        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_bs, bf, 0xFFFFFFFFu);
+        }
+        memcpy(g_bs_bf, bf, sizeof(g_bs_bf));
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_bs, bf, 0xFFFFFFFFu);
     }
 
     {
