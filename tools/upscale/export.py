@@ -1,6 +1,6 @@
 """Gewichte (train.py) als C-Feld fuer den Port.
 
-  python tools/upscale/export.py FARBE.npz SCHRIFT.npz
+  python tools/upscale/export.py FARBE.npz SCHRIFT.npz DECKKRAFT.npz
 
 schreibt runtime/gpu/hw_upscale_net.h: je Netz die Lagen head, mid 0..5, tail
 als float16 in der Reihenfolge, in der hw_upscale.c sie dem Shader gibt:
@@ -27,7 +27,7 @@ def main():
     out = ["/* Erzeugt von tools/upscale/export.py - nicht von Hand aendern.",
            " * Gewichte der Netze aus tools/upscale/train.py (nur auf kuenstlichen",
            " * Bildern trainiert), float16. */"]
-    for name, path in (("farbe", sys.argv[1]), ("schrift", sys.argv[2])):
+    for name, path in zip(("farbe", "schrift", "deckkraft"), sys.argv[1:4]):
         z = np.load(path)
         ls = [layer(z["head.weight"], z["head.bias"])]
         ls += [layer(z["mid.%d.weight" % k], z["mid.%d.bias" % k]) for k in range(6)]

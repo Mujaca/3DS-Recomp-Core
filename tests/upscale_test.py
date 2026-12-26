@@ -48,7 +48,11 @@ def edge(x):
 
 
 def run(x, w, og, world=0, alpha=0):
-    """x: (h, w, Kanaele 0..1) -> (4h, 4w, og/4)"""
+    """x: (h, w, Kanaele 0..1) -> (4h, 4w, og/4); liest das Netz mehr, als es
+    schreibt, geht es von den letzten Kanaelen aus (Deckkraft) oder den ersten."""
+    base = x[..., 3:] if og == 4 else x[..., :3]
+    if x.shape[2] == 1:
+        base = x
     c = x.shape[2]
     q = np.pad(x, ((8, 8), (8, 8), (0, 4 - c)))
     q[..., :c] = np.pad(x, ((8, 8), (8, 8), (0, 0)), "edge")
@@ -62,9 +66,9 @@ def run(x, w, og, world=0, alpha=0):
     h, b = x.shape[:2]
     o = og // 4
     f = f[8:-8, 8:-8].reshape(h, b, o, 4, 4).transpose(0, 3, 1, 4, 2).reshape(4 * h, 4 * b, o)
-    net = (f + x[..., :o].repeat(4, 0).repeat(4, 1)).clip(0, 1)
+    net = (f + base.repeat(4, 0).repeat(4, 1)).clip(0, 1)
     # glatte Stellen: linear (siehe hw_upscale.c, sm)
-    p = np.pad(x[..., :o], ((1, 1), (1, 1), (0, 0)), "edge")
+    p = np.pad(base, ((1, 1), (1, 1), (0, 0)), "edge")
     nb = np.stack([p[t // 3:t // 3 + h, t % 3:t % 3 + b] for t in range(9)])
     df = ((nb.max(0) - nb.min(0)) * 255).max(-1)
     cu = np.max([np.abs(nb[j] + nb[8 - j] - 2 * nb[4]) for j in range(4)], 0).max(-1) * 255
@@ -77,7 +81,7 @@ def run(x, w, og, world=0, alpha=0):
     if world:
         net = net.clip(nb.min(0).repeat(4, 0).repeat(4, 1), nb.max(0).repeat(4, 0).repeat(4, 1))
     if world == 1:
-        sm = np.maximum(sm, 1 - edge(x[..., :o]))
+        sm = np.maximum(sm, 1 - edge(base))
     if world and alpha:
         sm = np.ones_like(sm)
     lin = np.empty_like(net)
@@ -111,10 +115,10 @@ def main():
                                     os.path.join(GPU, "hw_upscale.c"), "-ld3d11", "-ldxgi", "-ldxguid",
                                     "-ld3dcompiler_47"],
                        check=True)
-        for fmt, name, world in ((0, "RGBA8", 0), (3, "RGB565", 0), (11, "A4", 0), (10, "L4", 0),
-                                (0, "sanft", 1), (10, "sanft L4", 1), (0, "Welt", 2)):
+        for fmt, name, world, opac in ((0, "RGBA8", 0, 0), (0, "Deckkraft", 0, 1), (3, "RGB565", 0, 0), (11, "A4", 0, 0), (10, "L4", 0, 0),
+                                (0, "sanft", 1, 1), (10, "sanft L4", 1, 0), (0, "Welt", 2, 1)):
             a, b = os.path.join(t, "in.raw"), os.path.join(t, "out.raw")
-            open(a, "wb").write(np.array([w, h, fmt, world], np.int32).tobytes() + im.tobytes())
+            open(a, "wb").write(np.array([w, h, fmt, world, opac], np.int32).tobytes() + im.tobytes())
             rc = subprocess.run([exe, a, b]).returncode
             if rc:
                 print("FEHLER", name, "Programm endet mit", rc)
@@ -125,14 +129,15 @@ def main():
             want = np.zeros((4 * h, 4 * w, 4), np.float32)
             if fmt in (0, 3):
                 want[..., :3] = run(f, N["farbe"], 12, world)
-                want[..., 3:] = run(f[..., 3:], N["schrift"], 4, world, 1) if fmt == 0 else 1
+                want[..., 3:] = 1 if fmt else run(f, N["deckkraft"], 4, world, 1) if opac else \
+                    run(f[..., 3:], N["schrift"], 4, world, 1)
             elif fmt == 11:
                 want[..., 3:] = run(f[..., 3:], N["schrift"], 4)
             else:
                 want[..., :3] = run(f[..., :1], N["schrift"], 4, world)
                 want[..., 3] = 1
             d = np.abs(got - want * 255).max()
-            print("%-8s groesste Abweichung %.2f / 255" % (name, d))
+            print("%-9s groesste Abweichung %.2f / 255" % (name, d))
             bad += d > 3
     print("ok" if not bad else "FEHLER")
     return 1 if bad else 0

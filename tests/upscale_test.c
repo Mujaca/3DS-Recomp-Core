@@ -1,4 +1,4 @@
-/* hw_upscale.c auf WARP: liest w h fmt world und RGBA von in.raw, schreibt
+/* hw_upscale.c auf WARP: liest w h fmt world opacity und RGBA von in.raw, schreibt
  * das vierfache Bild (Stufe 0) nach out.raw. */
 #define COBJMACROS
 #include <windows.h>
@@ -19,12 +19,12 @@ int main(int argc, char **argv)
     D3D11_MAPPED_SUBRESOURCE m;
     HwuKey k = { 1, 0, 0, 0, 0, 0, 0, 0 };
     unsigned char *px;
-    int hd[4], want, i;
+    int hd[5], want, i;
     unsigned y;
     FILE *f;
     if (argc < 3 || (f = fopen(argv[1], "rb")) == NULL) return 2;
-    if (fread(hd, 4, 4, f) != 4) return 2;
-    k.w = (uint32_t)hd[0]; k.h = (uint32_t)hd[1]; k.fmt = (uint32_t)hd[2]; k.world = hd[3];
+    if (fread(hd, 4, 5, f) != 5) return 2;
+    k.w = (uint32_t)hd[0]; k.h = (uint32_t)hd[1]; k.fmt = (uint32_t)hd[2]; k.world = hd[3]; k.opacity = hd[4];
     px = (unsigned char *)malloc(k.w * k.h * 4u);
     if (fread(px, 4, k.w * k.h, f) != k.w * k.h) return 2;
     fclose(f);

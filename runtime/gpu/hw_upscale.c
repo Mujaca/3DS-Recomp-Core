@@ -22,6 +22,7 @@
 
 /* Welches Netz mit welchem Eingang. Reihenfolge wie "mode" im Shader. */
 enum { IN_ALPHA, IN_RED, IN_RGBA };
+enum { NET_COLOR, NET_TEXT, NET_OPACITY, NETS };
 enum { OUT_ALPHA_KEEP, OUT_ALPHA_ONLY, OUT_LUM, OUT_COLOR, OUT_COLOR_ALPHA };
 
 static const char k_hlsl[] =
@@ -39,9 +40,16 @@ static const char k_hlsl[] =
     "  if (m == 3) { v = ((v % (2 * n)) + 2 * n) % (2 * n); return v < n ? v : 2 * n - 1 - v; }\n"
     "  return clamp(v, 0, n - 1);\n"
     "}\n"
+    /* p_mode.x: Eingang (IN_*). Liest ein Netz alles und schreibt nur einen
+       Wert (OG 4), ist das die Deckkraft: Tail rechnet dann mit Alpha weiter. */
+    "#if defined(OG) && OG == 4\n"
+    "#define IN_A (p_mode.x != 1u)\n"
+    "#else\n"
+    "#define IN_A (p_mode.x == 0u)\n"
+    "#endif\n"
     "float4 texel(int2 q) {\n"
     "  float4 c = src.Load(int3(wrapc(p_size.z, q.x, p_size.x), wrapc(p_size.w, q.y, p_size.y), 0));\n"
-    "  return p_mode.x == 0u ? float4(c.a, 0, 0, 0) : p_mode.x == 1u ? float4(c.r, 0, 0, 0) : c;\n"
+    "  return IN_A ? float4(c.a, 0, 0, 0) : p_mode.x == 1u ? float4(c.r, 0, 0, 0) : c;\n"
     "}\n"
     "int at(int2 q) { q = clamp(q, 0, p_tile.zw - 1); return (q.y * p_tile.z + q.x) * 8; }\n"
     "#define ROWS(O) float4(dot(w[b + (O) * 4], v), dot(w[b + (O) * 4 + 1], v), \\\n"
@@ -183,7 +191,7 @@ static HANDLE g_thread[CS_N];
 static unsigned char *g_code[CS_N];
 static size_t g_size[CS_N];
 static ID3D11ComputeShader *g_cs[CS_N];
-static ID3D11Buffer *g_pcb, *g_wcb[2][NET_LAYERS], *g_fb[3];
+static ID3D11Buffer *g_pcb, *g_wcb[NETS][NET_LAYERS], *g_fb[3];
 static ID3D11UnorderedAccessView *g_fuav[3];
 static ID3D11ShaderResourceView *g_fsrv[3];
 static int g_state;                     /* 0 uebersetzt, 1 bereit, -1 aus */
@@ -353,7 +361,7 @@ void hwu_release(void)
         REL(ID3D11Buffer, g_fb[i]);
     }
     REL(ID3D11Buffer, g_pcb);
-    for (i = 0; i < 2; i++)
+    for (i = 0; i < NETS; i++)
         for (k = 0; k < NET_LAYERS; k++) REL(ID3D11Buffer, g_wcb[i][k]);
     g_dev = NULL;
     g_ctx = NULL;
@@ -396,8 +404,9 @@ static int prepare(void)
         if (!g_size[i] ||
             FAILED(ID3D11Device_CreateComputeShader(g_dev, g_code[i], g_size[i], NULL, &g_cs[i])))
             return 0;
-    if (!weights(0, k_net_farbe, sizeof(k_net_farbe) / 2, 12) ||
-        !weights(1, k_net_schrift, sizeof(k_net_schrift) / 2, 4))
+    if (!weights(NET_COLOR, k_net_farbe, sizeof(k_net_farbe) / 2, 12) ||
+        !weights(NET_TEXT, k_net_schrift, sizeof(k_net_schrift) / 2, 4) ||
+        !weights(NET_OPACITY, k_net_deckkraft, sizeof(k_net_deckkraft) / 2, 4))
         return 0;
     memset(&bd, 0, sizeof(bd));
     bd.ByteWidth = sizeof(PData);
@@ -634,7 +643,7 @@ static void pass(int net, int in, int out, int tw, int th)
         ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx, 0, 2, uav, NULL);
         ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 3, srv);
         ID3D11DeviceContext_CSSetConstantBuffers(g_ctx, 0, 2, cb);
-        ID3D11DeviceContext_CSSetShader(g_ctx, g_cs[k == 0 ? 0 : !last ? 1 : net == 0 ? 3 : 2], NULL, 0);
+        ID3D11DeviceContext_CSSetShader(g_ctx, g_cs[k == 0 ? 0 : !last ? 1 : net == NET_COLOR ? 3 : 2], NULL, 0);
         ID3D11DeviceContext_Dispatch(g_ctx, (UINT)(w + 7) / 8u, (UINT)(h + 7) / 8u, 1);
         a ^= 1;
     }
@@ -651,12 +660,15 @@ void hwu_step(int texels)
         tw = (int)g_job->k.w - g_tx; if (tw > TILE) tw = TILE;
         th = (int)g_job->k.h - g_ty; if (th > TILE) th = TILE;
         switch (g_job->k.fmt) {
-        case 8: case 11: pass(1, IN_ALPHA, OUT_ALPHA_ONLY, tw, th); break;      /* A8, A4 */
-        case 7: case 10: pass(1, IN_RED, OUT_LUM, tw, th); break;               /* L8, L4 */
-        case 1: case 3: case 12: pass(0, IN_RGBA, OUT_COLOR, tw, th); break;    /* ohne Alpha */
+        case 8: case 11: pass(NET_TEXT, IN_ALPHA, OUT_ALPHA_ONLY, tw, th); break;      /* A8, A4 */
+        case 7: case 10: pass(NET_TEXT, IN_RED, OUT_LUM, tw, th); break;               /* L8, L4 */
+        case 1: case 3: case 12: pass(NET_COLOR, IN_RGBA, OUT_COLOR, tw, th); break;    /* ohne Alpha */
         default:
-            pass(1, IN_ALPHA, OUT_ALPHA_KEEP, tw, th);
-            pass(0, IN_RGBA, OUT_COLOR_ALPHA, tw, th);
+            /* Deckkraft: die Farbe trennt Buchstaben von ihrem Schatten.
+               Hat Alpha eine andere Bedeutung, hilft die Farbe nicht. */
+            if (g_job->k.opacity) pass(NET_OPACITY, IN_RGBA, OUT_ALPHA_KEEP, tw, th);
+            else pass(NET_TEXT, IN_ALPHA, OUT_ALPHA_KEEP, tw, th);
+            pass(NET_COLOR, IN_RGBA, OUT_COLOR_ALPHA, tw, th);
             texels -= tw * th;
             break;
         }

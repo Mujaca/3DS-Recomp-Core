@@ -1,6 +1,6 @@
 """Kleines Netz zum 4-fachen Neuzeichnen von 2D-Texturen trainieren.
 
-  python tools/upscale/train.py farbe|schrift AUSGABE.npz [SEKUNDEN [START.npz]]
+  python tools/upscale/train.py farbe|schrift|deckkraft AUSGABE.npz [SEKUNDEN [START.npz]]
 
 Trainiert wird nur auf hier erzeugten Bildern: Systemschriften mit und ohne
 Umrandung, Formen, Verlaeufe, Linienzeichnungen. Kein Spielmaterial, die
@@ -9,7 +9,8 @@ Gewichte duerfen also ins Repo (runtime/gpu/hw_upscale_net.h, siehe export.py).
 Netz: 3x3-Faltungen, F Kanaele, L Zwischenlagen mit Restverbindung, am Ende
 16 Werte je Farbkanal (4x4 Pixel), addiert auf den naechsten Texel.
 'farbe' liest RGBA und schreibt RGB. 'schrift' liest und schreibt einen Kanal:
-Schrift-Atlanten (A4/A8/L4/L8) und die Deckkraft aller anderen Texturen."""
+Schrift-Atlanten (A4/A8/L4/L8). 'deckkraft' liest RGBA und schreibt die Deckkraft
+farbiger Texturen: die Farbe trennt Buchstaben von ihrem Schatten."""
 import glob
 import math
 import os
@@ -238,6 +239,36 @@ def canvas_color(seed, clear=False):
     return out, mode
 
 
+def canvas_shadow(seed):
+    """Beschriftung ohne Umrandung mit weichem Schlagschatten auf durchsichtigem
+    Grund (Knopftexte): Buchstabe und Schatten teilen sich die Deckkraft."""
+    r = random.Random(seed)
+    fl = fonts()
+    rgb = np.zeros((HR, HR, 3), np.float32)
+    al = np.zeros((HR, HR), np.float32)
+    y = r.randint(-20, 10)
+    while y < HR:
+        sz = r.randint(34, 60) if r.random() < 0.8 else r.randint(26, 90)
+        off = (r.randint(-2, 8), r.randint(2, 14))
+        soft, dark = r.choice((0, 1.5, 3, 4, 6)), r.uniform(0.25, 0.9)
+        c = col(r, False) if r.random() < 0.75 else col(r)
+        x = r.randint(-30, 10)
+        while x < HR:
+            try:
+                m, _e = text_mask(r, fl, sz)
+            except OSError:
+                continue
+            s = Image.new("L", (m.width + 40, m.height + 40))
+            s.paste(m, (20, 20))
+            if soft:
+                s = s.filter(ImageFilter.GaussianBlur(soft))
+            put(rgb, al, s, (x - 20 + off[0], y - 20 + off[1]), col(r, True) if r.random() < 0.3 else (0, 0, 0), dark)
+            put(rgb, al, m, (x, y), c)
+            x += m.width + r.randint(0, 40)
+        y += int(sz * r.uniform(1.2, 1.7))
+    return np.dstack([rgb, al * 255]).clip(0, 255).round().astype(np.uint8), 0
+
+
 def canvas_text(seed):
     r = random.Random(seed)
     fl = fonts()
@@ -272,7 +303,7 @@ def canvas_text(seed):
     return np.dstack([a] * 4), 2
 
 
-def shrink(hr, mode, r):
+def shrink(hr, mode, r, matte=None):
     """Kleine Fassung, wie sie im Spiel laege: verkleinert, wenige Stufen."""
     a = hr[..., 3:4].astype(np.float32) / 255
     rgb = hr[..., :3].astype(np.float32) / 255
@@ -285,6 +316,8 @@ def shrink(hr, mode, r):
     if mode == 0:
         A = lo[..., 3]
         c = lo[..., :3] / np.maximum(A, 1e-3)[..., None]
+        if matte is not None:                         # Rand mit der Grundfarbe des Zeichners
+            c = c * A[..., None] + matte * (1 - A[..., None])
         lo = np.dstack([fill(c, A), A])
     q = r.random()
     if mode == 2:
@@ -363,8 +396,11 @@ def fill(c, a, steps=4):
 
 def make(args):
     kind, seed = args
-    if kind == "farbe":
-        hr, mode = canvas_color(seed)
+    shadow = kind == "deckkraft" and seed % 10 in (5, 8, 9)
+    if shadow:
+        hr, mode = canvas_shadow(seed)
+    elif kind != "schrift":
+        hr, mode = canvas_color(seed, kind == "deckkraft")
     elif seed % 5 < 3:
         hr, mode = canvas_text(seed)
     else:                                             # Deckkraft von Bildern
@@ -372,8 +408,9 @@ def make(args):
         mode = 2
     r = random.Random(seed + 1)
     np.random.seed((seed + 1) & 0xFFFFFFFF)
-    lo = [shrink(hr, mode, r) for _ in range(2)]
-    if r.random() < (0.15 if kind != "farbe" and seed % 5 < 3 else 0.5):
+    matte = np.array(col(r), np.float32) / 255 if shadow and r.random() < 0.25 else None
+    lo = [shrink(hr, mode, r, matte) for _ in range(2)]
+    if r.random() < (0.15 if kind == "schrift" and seed % 5 < 3 else 0.5):
         cs = cuts(r, HR // S)
         hr = cut(hr.copy(), cs, S)
         lo = [cut(l.copy(), cs, 1) for l in lo]
@@ -387,7 +424,7 @@ def net(kind):
     import torch
     from torch import nn
 
-    cin, cout = (4, 3) if kind == "farbe" else (1, 1)
+    cin, cout = {"farbe": (4, 3), "schrift": (1, 1), "deckkraft": (4, 1)}[kind]
 
     class Net(nn.Module):
         def __init__(self):
@@ -405,7 +442,7 @@ def net(kind):
             for m in self.mid:
                 f = f + torch.relu(m(f))
             return nn.functional.pixel_shuffle(self.tail(f), S) + \
-                nn.functional.interpolate(x[:, :cout], scale_factor=S, mode="nearest")
+                nn.functional.interpolate(x[:, :3] if cout == 3 else x[:, -1:], scale_factor=S, mode="nearest")
     return Net()
 
 
@@ -453,7 +490,7 @@ def main():
         if kind == "farbe":                           # Farbe zaehlt, wo sie zu sehen ist
             e = (m(X) - Y[:, :3]) * torch.where(op, Y[:, 3:4], torch.ones(1))
         else:
-            e = m(X[:, 3:4]) - Y[:, 3:4]
+            e = m(X if kind == "deckkraft" else X[:, 3:4]) - Y[:, 3:4]
         # Kanten zaehlen extra: Differenzen benachbarter Pixel
         loss = (e * e + 1e-5).sqrt().mean() + \
             0.5 * ((e[..., 1:] - e[..., :-1]).abs().mean() + (e[..., 1:, :] - e[..., :-1, :]).abs().mean())
