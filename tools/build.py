@@ -7,7 +7,7 @@ Voraussetzung: tools/prepare.py. Schritte:
  1. recomp gen    out/exefs/code_decomp.bin -> build/gen_boot.c
  2. Aufteilen     gen_boot.c -> build/gen/*.c (nach Adressbereichen)
  3. zig cc        nur Teile und Runtime-Dateien, deren Inhalt neu ist
- 4. Linken        -> out/port.exe
+ 4. Linken        -> out/port.exe, mit dem Symbol des Spiels (icon.py)
 
 Der erzeugte C-Code und port.exe enthalten Spielcode: nie weitergeben.
 """
@@ -200,6 +200,32 @@ def compile_all(jobs, workers, base_key, headers):
     return len(done)
 
 
+def icon(game_dir, build):
+    """Symbol des Spiels als Ressource 1; Liste der Dateien zum Linken."""
+    smdh = os.path.join(game_dir, "out", "exefs", "icon.bin")
+    if not os.path.exists(smdh):
+        return []
+    import icon as ic
+    ico, rc, res = [os.path.join(build, "icon" + e) for e in (".ico", ".rc", ".res")]
+    key = digest(read(smdh), read(ic.__file__), read(os.path.join(TOOLS, "upscale", "apply.py")), str(ic.have_numpy()))
+    if os.path.exists(res) and read_stamp(res + ".key") == key:
+        return [res]
+    data = ic.make(read(smdh))
+    if data is None:
+        print("Symbol: icon.bin ist kein SMDH, port.exe bekommt keins")
+        return []
+    with open(ico, "wb") as f:
+        f.write(data)
+    with open(rc, "w", encoding="ascii") as f:
+        f.write('1 ICON "icon.ico"\n')
+    p = subprocess.run([zig(), "rc", "/:auto-includes", "none", "/fo", "icon.res", "icon.rc"],
+                       cwd=build, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit("FEHLER beim Symbol\n" + p.stderr[-3000:])
+    write_stamp(res + ".key", key)
+    return [res]
+
+
 def c_string(s):
     return json.dumps(s, ensure_ascii=True)
 
@@ -251,7 +277,7 @@ def main():
     t2 = time.time()
     exe = (os.path.abspath(a.exe) if a.exe else
            os.path.join(game_dir, "out", "port.exe"))
-    p = subprocess.run([zig(), "cc"] + [j[1] for j in jobs] + ["-o", exe] + LIBS,
+    p = subprocess.run([zig(), "cc"] + [j[1] for j in jobs] + icon(game_dir, build) + ["-o", exe] + LIBS,
                        capture_output=True, text=True)
     if p.returncode != 0:
         raise SystemExit("FEHLER beim Linken\n" + p.stderr[-3000:])

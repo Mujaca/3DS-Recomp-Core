@@ -1265,7 +1265,7 @@ void win_size_step(int dir) {
 }
 
 int win_open(int width, int height, const char *title) {
-    WNDCLASSA wc;
+    WNDCLASSEXA wc;
     g_w = width;
     g_h = height;
     load_config();
@@ -1274,12 +1274,18 @@ int win_open(int width, int height, const char *title) {
     snprintf(g_title, sizeof(g_title), "%s", title ? title : "");
 
     memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = "CtrPortWindow";
-    if (!RegisterClassA(&wc)) {
+    /* Symbol des Spiels (tools/icon.py); fehlt es, bleibt das von Windows. */
+    wc.hIcon = (HICON)LoadImageA(wc.hInstance, (LPCSTR)1, IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
+    wc.hIconSm = (HICON)LoadImageA(wc.hInstance, (LPCSTR)1, IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    if (!RegisterClassExA(&wc)) {
         return 0;
     }
 

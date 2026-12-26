@@ -33,6 +33,7 @@ movable.sed
 *.moflex
 *.shbin
 *.icn
+*.ico
 *.bnr
 *.fa
 *.scr

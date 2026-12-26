@@ -60,7 +60,8 @@ What the runtime offers to every port:
 pip install pyctr capstone keystone-engine unicorn ziglang
 ```
 
-The C compiler comes with `ziglang`.
+The C compiler comes with `ziglang`. With `numpy` installed as well, the game's
+icon (48x48 in the dump) is also redrawn for the large sizes in Explorer.
 
 ## Using it for a game
 
