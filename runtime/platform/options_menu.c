@@ -22,7 +22,7 @@ static const Txt k_tabs[TAB_N] = {
 };
 
 enum {
-    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_AA, R_SMOOTH, R_FPS,
+    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FILTER3, R_AA, R_SMOOTH, R_FPS,
     R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
     R_VOLUME, R_LANG, R_PAD, R_PLAYER,
     R_ONLINE, R_ROOM, R_NEWROOM, R_SERVER, R_STATE, R_N
@@ -36,8 +36,10 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"Lage der beiden Bildschirme", L"Where the two screens are placed" } },
     { TAB_VIEW, { L"Aufl\u00f6sung", L"Resolution" },
       { L"H\u00f6her = sch\u00e4rfer; braucht mehr Leistung", L"Higher = sharper, but more demanding" } },
-    { TAB_VIEW, { L"Texturfilter", L"Texture filter" },
+    { TAB_VIEW, { L"Schrift/Men\u00fcs", L"Text and menus" },
       { L"Neu gezeichnet: klarste Schrift (ab 2x)", L"Redrawn: crispest text (from 2x)" } },
+    { TAB_VIEW, { L"Texturen der Welt", L"World textures" },
+      { L"Sanft: klare Kanten, Details bleiben", L"Gentle: clean edges, details stay" } },
     { TAB_VIEW, { L"Kantengl\u00e4ttung", L"Anti-aliasing" },
       { L"Glattere 3D-R\u00e4nder; Schrift bleibt scharf", L"Smoother 3D edges; text stays crisp" } },
     { TAB_VIEW, { L"Fl\u00fcssige Bewegung", L"Smooth motion" },
@@ -81,6 +83,7 @@ static const Txt k_always = { L"Immer", L"Always" }, k_start = { L"Starten", L"S
 static const Txt k_net[2] = { { L"Dieser PC", L"This PC" }, { L"Online", L"Online" } };
 static const Txt k_create = { L"Erzeugen", L"Create" };
 static const Txt k_net_filter = { L"Neu gezeichnet", L"Redrawn" };
+static const Txt k_soft = { L"Sanft", L"Gentle" }, k_linear = { L"Weich", L"Smooth" };
 static const Txt k_sharp = { L"Scharf", L"Sharp" };
 static const Txt k_layouts[WIN_LAYOUT_N] = {
     { L"\u00dcbereinander", L"Stacked" },
@@ -174,7 +177,7 @@ static int row_id(int idx)
 static int row_enabled(int id)
 {
     if (id == R_RES || id == R_SMOOTH) return hwp_active();
-    if (id == R_FILTER || id == R_AA) return hwp_active() && hw_scale() > 1;
+    if (id == R_FILTER || id == R_FILTER3 || id == R_AA) return hwp_active() && hw_scale() > 1;
     if (id == R_SIZE) return !win_fullscreen();
     if (id == R_STATE) return 0;
     if (id >= R_PIP_SIZE && id <= R_PIP_AUTO) return win_layout() == WIN_LAYOUT_PIP;
@@ -225,6 +228,15 @@ static void row_value(int id, wchar_t *out, size_t n)
             swprintf(out, n, L"%ls", f == HW_TEXFILTER_NONE ? tr(&k_off)
                                    : f == HW_TEXFILTER_LINEAR ? L"Linear"
                                    : f == HW_TEXFILTER_XBRZ ? L"xBRZ" : f == HW_TEXFILTER_NET ? tr(&k_net_filter) : tr(&k_sharp));
+            break;
+        }
+        case R_FILTER3: {
+            int f = hw_texture_filter_3d();
+            swprintf(out, n, L"%ls", f == HW_TEXFILTER_NONE ? tr(&k_off)
+                                   : f == HW_TEXFILTER_LINEAR ? tr(&k_linear)
+                                   : f == HW_TEXFILTER_XBRZ ? L"xBRZ"
+                                   : f == HW_TEXFILTER_SHARP ? tr(&k_sharp)
+                                   : tr(f == HW_TEXFILTER_NET ? &k_net_filter : &k_soft));
             break;
         }
         case R_AA: swprintf(out, n, L"%ls", tr(hw_antialias() ? &k_on : &k_off)); break;
@@ -408,6 +420,14 @@ static void row_step(int id, int dir)
             hw_set_texture_filter(i);
             win_config_set("display", "texture_filter", hw_texture_filter_name(i));
             break;
+        case R_FILTER3: {
+            static const int f[4] = { HW_TEXFILTER_NONE, HW_TEXFILTER_LINEAR, HW_TEXFILTER_SOFT, HW_TEXFILTER_NET };
+            for (i = 3; i > 0 && f[i] != hw_texture_filter_3d(); i--) { }
+            i = (i + dir + 4) % 4;
+            hw_set_texture_filter_3d(f[i]);
+            win_config_set("display", "texture_filter_3d", hw_texture_filter_name(f[i]));
+            break;
+        }
         case R_AA:
             hw_set_antialias(!hw_antialias());
             win_config_set("display", "antialias", hw_antialias() ? "1" : "0");
@@ -749,7 +769,7 @@ const uint8_t *opt_image(unsigned *serial)
         n += snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d ", win_pip().size,
                       win_pip().pos, win_pip().margin, win_pip().opacity, win_pip().autobig);
         snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d %d %d %d %d %d", w, h,
-                 win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter(),
+                 win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter() * 8 + hw_texture_filter_3d(),
                  hw_antialias() * 16 + win_fps_overlay() * 8 + hw_interp(), host_audio_volume(), g_lang, win_gamepad());
         if (g_tab == TAB_ONLINE) {
             int members = 0, s = online_relay() != NULL ? (int)relay_state(online_relay(), NULL, &members) : 0;

@@ -82,6 +82,26 @@ static const char k_hlsl[] =
     "  return lerp(lerp(nb[j * 3 + i], nb[j * 3 + i + 1], f.x),\n"
     "              lerp(nb[j * 3 + i + 3], nb[j * 3 + i + 4], f.x), f.y);\n"
     "}\n"
+    /* Sanfte Stufe: wie klar laeuft hier eine Kante? Aus den 4x4 Zellen
+       zwischen je vier Texeln um s: gerichteter Anteil der Steigungen gegen
+       alle Unterschiede. Gerade und schraege Kanten 1 bis 0,5; Karomuster,
+       Koerner und Tupfer aus wenigen Texeln gegen 0. Dort raet das Netz nur. */
+    "float edge(int2 s) {\n"
+    "  float xx = 0.0, yy = 0.0, xy = 0.0, all4 = 1e-6;\n"
+    "  [loop] for (int i = 0; i < 16; i++) {\n"
+    "    int2 o = int2(i % 4, i / 4) - 2;\n"
+    "    float4 a = texel(s + o), b = texel(s + o + int2(1, 0));\n"
+    "    float4 c = texel(s + o + int2(0, 1)), d = texel(s + o + 1);\n"
+    "    float g = (o.x == -2 || o.x == 1 ? 0.5 : 1.0) * (o.y == -2 || o.y == 1 ? 0.5 : 1.0);\n"
+    "#if OG != 4\n"
+    "    a.a = b.a = c.a = d.a = 0.0;\n"
+    "#endif\n"
+    "    float4 x = 0.5 * (b - a + d - c), y = 0.5 * (c - a + d - b);\n"
+    "    xx += g * dot(x, x); yy += g * dot(y, y); xy += g * dot(x, y);\n"
+    "    all4 += g * 0.5 * (dot(b - a, b - a) + dot(d - c, d - c) + dot(c - a, c - a) + dot(d - b, d - b));\n"
+    "  }\n"
+    "  return smoothstep(0.2, 0.45, sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy) / all4);\n"
+    "}\n"
     "[numthreads(8, 8, 1)] void Tail(int3 id : SV_DispatchThreadID) {\n"
     "  int2 g = id.xy + 8;\n"                     /* ohne Rand */
     "  int2 s = p_tile.xy + g;\n"
@@ -109,6 +129,7 @@ static const char k_hlsl[] =
     "    mn = min(mn, nb[j]); mx = max(mx, nb[j]);\n"
     "  }\n"
     "  [unroll] for (j = 0; j < 4; j++) cv = max(cv, abs(nb[j] + nb[8 - j] - 2.0 * c));\n"
+    "  float4 lo = p_mode.z != 0u ? mn : 0.0, hi = p_mode.z != 0u ? mx : 1.0;\n"
     "  mx = (mx - mn) * 255.0; cv *= 255.0;\n"
     "#if OG == 4\n"
     "  float df = mx.x, cu = cv.x, k0 = 20.0;\n"
@@ -117,10 +138,12 @@ static const char k_hlsl[] =
     "#endif\n"
     "  float sm = max(1.0 - smoothstep(8.0, 24.0, df),\n"
     "                 (1.0 - smoothstep(k0, k0 * 2.5, cu)) * (1.0 - smoothstep(70.0, 130.0, df)));\n"
+    "  if (p_mode.z == 1u) sm = max(sm, 1.0 - edge(s));\n"
+    "  if (p_mode.z != 0u && p_mode.y == 0u) sm = 1.0;\n"
     "#if OG == 4\n"
     /* p_mode.y: 0 Deckkraft fuer die Farbe merken, 1 nur Deckkraft, 2 Helligkeit */
     "  [unroll] for (o = 0; o < 4; o++) {\n"
-    "    float4 v = saturate(a[o] + c.x);\n"
+    "    float4 v = clamp(a[o] + c.x, lo.x, hi.x);\n"
     "    [unroll] for (int e = 0; e < 4; e++) v[e] = lerp(v[e], lin(nb, e, o).x, sm);\n"
     "    if (p_mode.y == 0u) fout[q + o] = v;\n"
     "    else [unroll] for (int k = 0; k < 4; k++)\n"
@@ -130,7 +153,7 @@ static const char k_hlsl[] =
     "  [unroll] for (o = 0; o < 4; o++) {\n"
     "    float4 al = p_mode.y == 4u ? alp[q + o] : (float4)1.0;\n"
     "    [unroll] for (int k = 0; k < 4; k++) {\n"
-    "      float3 v = saturate(c.rgb + float3(a[o][k], a[4 + o][k], a[8 + o][k]));\n"
+    "      float3 v = clamp(c.rgb + float3(a[o][k], a[4 + o][k], a[8 + o][k]), lo.rgb, hi.rgb);\n"
     "      dst[s * 4 + int2(k, o)] = float4(lerp(v, lin(nb, k, o).rgb, sm), al[k]);\n"
     "    }\n"
     "  }\n"
@@ -413,7 +436,8 @@ static int prepare(void)
 static int same(const HwuKey *a, const HwuKey *b)
 {
     return a->hash == b->hash && a->fmt == b->fmt && a->w == b->w && a->h == b->h &&
-           a->wrap_s == b->wrap_s && a->wrap_t == b->wrap_t && a->opacity == b->opacity;
+           a->wrap_s == b->wrap_s && a->wrap_t == b->wrap_t && a->opacity == b->opacity &&
+           a->world == b->world;
 }
 
 /* Je Schluessel acht feste Plaetze (Satz). */
@@ -590,7 +614,8 @@ static void pass(int net, int in, int out, int tw, int th)
         p.tile[0] = g_tx - BORDER; p.tile[1] = g_ty - BORDER;
         p.tile[2] = tw + 2 * BORDER; p.tile[3] = th + 2 * BORDER;
         p.mode[0] = (uint32_t)in; p.mode[1] = (uint32_t)out;
-        p.mode[2] = p.mode[3] = 0;
+        p.mode[2] = (uint32_t)g_job->k.world;
+        p.mode[3] = 0;
         memcpy(map.pData, &p, sizeof(p));
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_pcb, 0);
     }

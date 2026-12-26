@@ -33,7 +33,21 @@ def conv(x, w, ig, og):
     return out, w[n + og * 4:]
 
 
-def run(x, w, og):
+def edge(x):
+    """Klarheit der Kante je Texel (hw_upscale.c, edge)."""
+    h, w = x.shape[:2]
+    p = np.pad(x, ((2, 2), (2, 2), (0, 0)), "edge").astype(np.float64)
+    a, b, c, d = p[:-1, :-1], p[:-1, 1:], p[1:, :-1], p[1:, 1:]
+    gx, gy = (b - a + d - c) / 2, (c - a + d - b) / 2
+    cell = [(gx * gx).sum(-1), (gy * gy).sum(-1), (gx * gy).sum(-1),
+            sum((q * q).sum(-1) for q in (b - a, d - c, c - a, d - b)) / 2]
+    g = (0.5, 1, 1, 0.5)
+    xx, yy, xy, al = [sum(g[i] * g[j] * v[j:j + h, i:i + w] for i in range(4) for j in range(4)) for v in cell]
+    t = ((np.hypot(xx - yy, 2 * xy) / (al + 1e-6) - 0.2) / 0.25).clip(0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def run(x, w, og, world=0, alpha=0):
     """x: (h, w, Kanaele 0..1) -> (4h, 4w, og/4)"""
     c = x.shape[2]
     q = np.pad(x, ((8, 8), (8, 8), (0, 4 - c)))
@@ -60,6 +74,12 @@ def run(x, w, og):
         return t * t * (3 - 2 * t)
     k0 = 20.0 if o == 1 else 8.0
     sm = np.maximum(1 - st(8, 24, df), (1 - st(k0, k0 * 2.5, cu)) * (1 - st(70, 130, df)))
+    if world:
+        net = net.clip(nb.min(0).repeat(4, 0).repeat(4, 1), nb.max(0).repeat(4, 0).repeat(4, 1))
+    if world == 1:
+        sm = np.maximum(sm, 1 - edge(x[..., :o]))
+    if world and alpha:
+        sm = np.ones_like(sm)
     lin = np.empty_like(net)
     for yy in range(4):
         for xx in range(4):
@@ -91,9 +111,10 @@ def main():
                                     os.path.join(GPU, "hw_upscale.c"), "-ld3d11", "-ldxgi", "-ldxguid",
                                     "-ld3dcompiler_47"],
                        check=True)
-        for fmt, name in ((0, "RGBA8"), (3, "RGB565"), (11, "A4"), (10, "L4")):
+        for fmt, name, world in ((0, "RGBA8", 0), (3, "RGB565", 0), (11, "A4", 0), (10, "L4", 0),
+                                (0, "sanft", 1), (10, "sanft L4", 1), (0, "Welt", 2)):
             a, b = os.path.join(t, "in.raw"), os.path.join(t, "out.raw")
-            open(a, "wb").write(np.array([w, h, fmt, 0], np.int32).tobytes() + im.tobytes())
+            open(a, "wb").write(np.array([w, h, fmt, world], np.int32).tobytes() + im.tobytes())
             rc = subprocess.run([exe, a, b]).returncode
             if rc:
                 print("FEHLER", name, "Programm endet mit", rc)
@@ -103,15 +124,15 @@ def main():
             f = im.astype(np.float32) / 255
             want = np.zeros((4 * h, 4 * w, 4), np.float32)
             if fmt in (0, 3):
-                want[..., :3] = run(f, N["farbe"], 12)
-                want[..., 3:] = run(f[..., 3:], N["schrift"], 4) if fmt == 0 else 1
+                want[..., :3] = run(f, N["farbe"], 12, world)
+                want[..., 3:] = run(f[..., 3:], N["schrift"], 4, world, 1) if fmt == 0 else 1
             elif fmt == 11:
                 want[..., 3:] = run(f[..., 3:], N["schrift"], 4)
             else:
-                want[..., :3] = run(f[..., :1], N["schrift"], 4)
+                want[..., :3] = run(f[..., :1], N["schrift"], 4, world)
                 want[..., 3] = 1
             d = np.abs(got - want * 255).max()
-            print("%-7s groesste Abweichung %.2f / 255" % (name, d))
+            print("%-8s groesste Abweichung %.2f / 255" % (name, d))
             bad += d > 3
     print("ok" if not bad else "FEHLER")
     return 1 if bad else 0

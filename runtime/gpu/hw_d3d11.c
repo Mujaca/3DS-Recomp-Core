@@ -367,7 +367,10 @@ static int g_scale = 1;
  * (Makro HW_TEXFILTER) plus Geometry-Shader fuer das Texelrechteck je
  * Dreieck; wird beim ersten internen Durchgang uebersetzt und nur dort
  * gebunden. g_filt_state: 0 noch nicht versucht, 1 bereit, -1 fehlgeschlagen. */
-static int g_texfilter = HW_TEXFILTER_NONE;
+static int g_texfilter = HW_TEXFILTER_NONE;     /* Schrift und Menues */
+static int g_texfilter3 = HW_TEXFILTER_NONE;    /* 3D-Welt */
+#define TF_MODE(ST) ((ST)->world ? g_texfilter3 : g_texfilter)
+#define TF_REDRAW(M) ((M) == HW_TEXFILTER_NET || (M) == HW_TEXFILTER_SOFT)
 static int g_filt_state;
 static int g_filt_cb_mode = -1;
 static ID3D11PixelShader *g_ps_filt;
@@ -1125,7 +1128,8 @@ static const char *k_hlsl =
     "}\n"
     /* Gefiltertes Sampling: nur 2D-Texturen, nur wenn ein Texel groesser
        als ein Ausgabepixel ist (Vergroesserung, rho < 1). Filter nach
-       f_cfg.x (1 linear, 2 xbrz, 3 sharp). Ausnahme: vergroessert das Spiel die
+       f_cfg.x (1 linear, 2 xbrz, 3 sharp; 4 net und 5 soft, bis das
+       vierfache Bild da ist: sharp bzw. linear). Ausnahme: vergroessert das Spiel die
        Textur schon in nativer Aufloesung (rho * Skala < 1) und verlangt
        dafuer lineare Filterung (0x83 Bit 1), wird bilinear gefiltert wie
        auf der Konsole; was nativ 1:1 erscheint (Schrift, 2D-Grafik), bekommt
@@ -1151,7 +1155,7 @@ static const char *k_hlsl =
     "    return (uint4)round(saturate(ft_net(unit, p, rho, sz, rc, fl)) * 255.0);\n"
     "  ft_m = (float)c2.z;\n"
     "  float4 r;\n"
-    "  [branch] if ((c2.y != 0u && rho * (float)f_cfg.y < 0.99) || f_cfg.x == 1u)\n"
+    "  [branch] if ((c2.y != 0u && rho * (float)f_cfg.y < 0.99) || f_cfg.x == 1u || f_cfg.x == 5u)\n"
     "    r = ft_linear(unit, p, w, h, rc, fl);\n"
     "  else [branch] if (f_cfg.x >= 3u) r = ft_sharp(unit, p, rho, w, h, rc, fl);\n"
     "  else r = ft_xbrz(unit, p, rho, w, h, rc, fl);\n"
@@ -3086,6 +3090,7 @@ static ID3D11ShaderResourceView *tex_upscaled(HwTexSlot *s, const HwDrawState *s
     k.fmt = s->fmt; k.w = s->w; k.h = s->h;
     k.wrap_s = (int)t->wrap_s; k.wrap_t = (int)t->wrap_t;
     k.opacity = tex_alpha_is_opacity(st, unit);
+    k.world = TF_MODE(st) == HW_TEXFILTER_SOFT ? 1 : st->world ? 2 : 0;
     r = hwu_find(&k, &want);
     if (r == NULL && want && g_list_serial - s->up_list >= 6u && s->src != NULL) {
         unsigned char *px = (unsigned char *)malloc((size_t)s->w * s->h * 4u);
@@ -3216,7 +3221,7 @@ static void bind_textures(const HwDrawState *st)
         s->last_use = ++g_tex_clock;
         g_texbind[i] = idx;
         srv[i] = s->srv;
-        if (g_texfilter == HW_TEXFILTER_NET && g_scale > 1) g_up_srv[i] = tex_upscaled(s, st, i);
+        if (TF_REDRAW(TF_MODE(st)) && g_scale > 1) g_up_srv[i] = tex_upscaled(s, st, i);
     }
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
 }
@@ -4047,7 +4052,8 @@ static int filt_active(void)
 {
     D3D11_BUFFER_DESC bd;
     unsigned long long tw;
-    if (g_texfilter == HW_TEXFILTER_NONE || g_filt_state < 0) return 0;
+    const int mode = TF_MODE(&g_state);
+    if (mode == HW_TEXFILTER_NONE || g_filt_state < 0) return 0;
     if (g_filt_state == 0) {
         g_filt_state = -1;
         tw = hw_now_us();
@@ -4077,13 +4083,13 @@ static int filt_active(void)
         if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_filt_cb))) goto fail;
         g_filt_state = 1;
         printf("[hw] Texturfilter %s fuer die interne Aufloesung bereit (gewartet %llu ms)\n",
-               hw_texture_filter_name(g_texfilter), (hw_now_us() - tw) / 1000ull);
+               hw_texture_filter_name(mode), (hw_now_us() - tw) / 1000ull);
     }
-    if (g_filt_cb_mode != g_texfilter * 16 + g_scale) {
-        uint32_t u[4] = { (uint32_t)g_texfilter, (uint32_t)g_scale, 0u, 0u };
+    if (g_filt_cb_mode != mode * 16 + g_scale) {
+        uint32_t u[4] = { (uint32_t)mode, (uint32_t)g_scale, 0u, 0u };
         ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_filt_cb, 0, NULL,
                                               u, 0, 0);
-        g_filt_cb_mode = g_texfilter * 16 + g_scale;
+        g_filt_cb_mode = mode * 16 + g_scale;
     }
     return 1;
 fail:
@@ -4394,7 +4400,7 @@ static void spec_key(uint32_t w[SPEC_W], int filt)
         w[29] = (st->logic_op & 0xFu) << 4;
     }
     if ((st->fog_mode & 7) == 5) w[33] = 5u | (st->fog_flip ? 8u : 0u);
-    w[34] = (filt ? 16u | (uint32_t)g_texfilter : 0u) | (g_fz_ok ? 32u : 0u);
+    w[34] = (filt ? 16u | (uint32_t)TF_MODE(st) : 0u) | (g_fz_ok ? 32u : 0u);
     if (g_lcb_last.cfg[3]) {
         w[35] = g_lcb_last.cfg[0];
         w[36] = (g_lcb_last.cfg[2] & 15u) | g_lcb_last.cfg[3] << 8;
@@ -4607,7 +4613,7 @@ static ID3D11PixelShader *spec_get(int filt)
         /* Eine Textur ohne neu gezeichnete Fassung bekommt sie meist gleich;
            die Zwischenform lohnt das Uebersetzen nur, wenn sie bleibt. */
         int i, wait = 0;
-        if (filt && g_texfilter == HW_TEXFILTER_NET)
+        if (filt && TF_REDRAW(TF_MODE(&g_state)))
             for (i = 0; i < 3; i++) wait |= (s->w[25 + i] & 0x8002u) == 2u;
         if (!wait || g_list_serial - s->first >= SPEC_WAIT) spec_queue(s);
     }
@@ -4859,14 +4865,15 @@ void hw_set_scale(int s)
     hw_lock_leave();
 }
 
-void hw_set_texture_filter(int mode)
+static void set_filter(int *cur, int mode)
 {
-    if (mode < HW_TEXFILTER_NONE || mode > HW_TEXFILTER_NET) mode = HW_TEXFILTER_NONE;
+    if (mode < HW_TEXFILTER_NONE || mode > HW_TEXFILTER_SOFT) mode = HW_TEXFILTER_NONE;
     hw_lock_enter();
-    if (mode != g_texfilter) {
+    if (mode != *cur) {
         /* laufenden Batch noch mit dem alten Filter zeichnen */
         if (g_ready) pend_flush();
-        g_texfilter = mode;
+        *cur = mode;
+        g_batch_ok = 0;                 /* Texturen fuer den neuen Filter binden */
         g_spec_cur = NULL;
     }
     /* nur bei interner Aufloesung gebraucht: dann sofort im Hintergrund
@@ -4875,7 +4882,10 @@ void hw_set_texture_filter(int mode)
     hw_lock_leave();
 }
 
+void hw_set_texture_filter(int mode) { set_filter(&g_texfilter, mode); }
 int hw_texture_filter(void) { return g_texfilter; }
+void hw_set_texture_filter_3d(int mode) { set_filter(&g_texfilter3, mode); }
+int hw_texture_filter_3d(void) { return g_texfilter3; }
 
 void hw_texture_filter_sync(int on) { g_filt_sync = on != 0; }
 
@@ -4887,6 +4897,7 @@ int hw_texture_filter_parse(const char *name)
     if (_stricmp(name, "xbrz") == 0) return HW_TEXFILTER_XBRZ;
     if (_stricmp(name, "sharp") == 0) return HW_TEXFILTER_SHARP;
     if (_stricmp(name, "net") == 0) return HW_TEXFILTER_NET;
+    if (_stricmp(name, "soft") == 0) return HW_TEXFILTER_SOFT;
     return -1;
 }
 
@@ -4897,6 +4908,7 @@ const char *hw_texture_filter_name(int mode)
     case HW_TEXFILTER_XBRZ: return "xbrz";
     case HW_TEXFILTER_SHARP: return "sharp";
     case HW_TEXFILTER_NET: return "net";
+    case HW_TEXFILTER_SOFT: return "soft";
     default: return "none";
     }
 }
@@ -6959,7 +6971,7 @@ static void hw_list_begin_l(void) {
     /* Neue Kommandoliste: jede gebundene Textur wird hoechstens einmal per
        Byte-Hash gegen den Gastspeicher geprueft (CPU-Schreibzugriffe). */
     g_list_serial++;
-    if (g_texfilter == HW_TEXFILTER_NET && g_scale > 1 && g_ready &&
+    if ((TF_REDRAW(g_texfilter) || TF_REDRAW(g_texfilter3)) && g_scale > 1 && g_ready &&
         hwu_init(g_dev, g_ctx, (void *)g_pfn_d3d_compile)) {
         int n;
         pend_flush();                   /* hwu_step kann alte Bilder freigeben */

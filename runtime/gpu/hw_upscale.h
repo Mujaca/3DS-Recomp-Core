@@ -24,6 +24,10 @@ typedef struct {
     uint32_t fmt, w, h;         /* PICA-Format, Groesse */
     int wrap_s, wrap_t;         /* PICA-Wrap-Modi */
     int opacity;                /* Alpha ist Deckkraft (Farbe darunter egal) */
+    int world;                  /* 0 Schrift und Menues; 3D-Welt: 1 nur klare Kanten
+                                   neu zeichnen, sonst linear, 2 alles. In der Welt
+                                   bleibt die Farbe im Bereich der Nachbartexel und
+                                   die Deckkraft linear (sonst fransen Raender aus) */
 } HwuKey;
 
 /* Fertiges Bild (ID3D11ShaderResourceView *, drei Mip-Stufen) oder NULL.

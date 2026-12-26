@@ -632,6 +632,7 @@ int main(int argc, char **argv) {
     int antialias = -1;       /* -1 = port.ini [display] antialias, Standard an */
     int smooth = -1;          /* -1 = port.ini [display] smooth */
     int texfilter = -1;       /* -1 = port.ini [display] texture_filter */
+    int texfilter3 = -1;      /* -1 = port.ini [display] texture_filter_3d */
     int det = 0;
     int mods_cli = -1;            /* -1 = port.ini [mods] enabled entscheidet */
     const char *mods_dir = NULL;
@@ -699,6 +700,14 @@ int main(int argc, char **argv) {
             if (texfilter < 0)
                 printf("[port] --texture-filter '%s' unbekannt (none, linear, xbrz, sharp, net), nehme none\n", f);
             if (texfilter < 0) texfilter = HW_TEXFILTER_NONE;
+        }
+        else if (strcmp(argv[i], "--texture-filter-3d") == 0 && i + 1 < argc) {
+            const char *f = argv[++i];
+            texfilter3 = hw_texture_filter_parse(f);
+            if (texfilter3 < 0) {
+                printf("[port] --texture-filter-3d '%s' unbekannt (none, linear, xbrz, sharp, soft, net), nehme none\n", f);
+                texfilter3 = HW_TEXFILTER_NONE;
+            }
         }
         else if (strcmp(argv[i], "--antialias") == 0 && i + 1 < argc) antialias = atoi(argv[++i]);
         else if (strcmp(argv[i], "--smooth") == 0 && i + 1 < argc) smooth = atoi(argv[++i]);
@@ -787,7 +796,18 @@ int main(int argc, char **argv) {
         if (scale <= 0) scale = win_config_scale();
         hw_set_scale(scale > 0 ? scale : 1);
         /* Texturfilter der internen Aufloesung (nur Anzeige): --texture-filter
-           bzw. port.ini [display] texture_filter, Standard none. */
+           bzw. port.ini [display] texture_filter, Standard none. Die 3D-Welt
+           hat einen eigenen (texture_filter_3d); fehlt er, gilt die
+           Startoption fuer beides bzw. "soft", sobald gefiltert wird. */
+        if (texfilter >= 0 && texfilter3 < 0) texfilter3 = texfilter;
+        if (texfilter3 < 0) {
+            char v[32];
+            if (win_config_get("display", "texture_filter_3d", v, sizeof(v)) && v[0]) {
+                texfilter3 = hw_texture_filter_parse(v);
+                if (texfilter3 < 0)
+                    printf("[port] port.ini texture_filter_3d '%s' unbekannt, nehme den Standard\n", v);
+            }
+        }
         if (texfilter < 0) {
             char v[32];
             if (win_config_get("display", "texture_filter", v, sizeof(v)) && v[0]) {
@@ -797,6 +817,8 @@ int main(int argc, char **argv) {
             }
             if (texfilter < 0) texfilter = HW_TEXFILTER_NONE;
         }
+        if (texfilter3 < 0)
+            texfilter3 = texfilter != HW_TEXFILTER_NONE ? HW_TEXFILTER_SOFT : HW_TEXFILTER_NONE;
         if (smooth < 0) {
             char v[16];
             smooth = win_config_get("display", "smooth", v, sizeof(v)) ? atoi(v) : 0;
@@ -809,8 +831,10 @@ int main(int argc, char **argv) {
         hw_set_interp(smooth >= 120 ? 3 : smooth >= 60 ? 1 : 0);
         hw_texture_filter_sync(det);   /* reproduzierbare hd-Bilder */
         hw_set_texture_filter(texfilter);
-        if (texfilter != HW_TEXFILTER_NONE)
-            printf("[port] Texturfilter %s%s\n", hw_texture_filter_name(texfilter),
+        hw_set_texture_filter_3d(texfilter3);
+        if (texfilter != HW_TEXFILTER_NONE || texfilter3 != HW_TEXFILTER_NONE)
+            printf("[port] Texturfilter %s, 3D-Welt %s%s\n", hw_texture_filter_name(texfilter),
+                   hw_texture_filter_name(texfilter3),
                    hw_scale() > 1 ? "" : " (wirkt erst ab --scale 2)");
         if (hwp_init(FB_W, FB_H)) win_set_present(present_pane, hwp_detach);
     }
@@ -1039,7 +1063,7 @@ int main(int argc, char **argv) {
         unsigned long long sg = 0, sc = 0, tg = 0, tc = 0;
         hwp_stats(&sg, &sc);
         hw_display_stats(&tg, &tc);
-        if (hw_texture_filter() == HW_TEXFILTER_NET) {
+        if (hw_texture_filter() == HW_TEXFILTER_NET || hw_texture_filter_3d() >= HW_TEXFILTER_NET) {
             int ready = 0, wait = 0;
             unsigned long long mb = 0;
             hwu_stats(&ready, &mb, &wait);

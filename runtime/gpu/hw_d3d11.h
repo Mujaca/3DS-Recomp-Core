@@ -130,6 +130,10 @@ typedef struct {
     /* Cull 0x40 Bits0..1 (PICA-Signatur, CPU-seitig geprueft in gpu.c) */
     uint32_t cull;
 
+    /* 3D-Welt (perspektivisch, w != 1): eigener Texturfilter in interner
+     * Aufloesung. Schrift und Menues liegen flach (w = 1). */
+    int world;
+
     /* Alpha-Test 0x104 */
     int alpha_test;
     uint32_t alpha_func;
@@ -326,8 +330,12 @@ void hw_diag_waits(unsigned long long *lock_us, unsigned long long *readback_us)
 #define HW_TEXFILTER_XBRZ   2
 #define HW_TEXFILTER_NET     4   /* neu gezeichnet (hw_upscale.h), sonst wie sharp */
 #define HW_TEXFILTER_SHARP  3
+#define HW_TEXFILTER_SOFT   5   /* wie net, aber nur an klaren Kanten, sonst linear */
+/* Schrift und Menues bzw. 3D-Welt (HwDrawState.world). */
 void hw_set_texture_filter(int mode);
 int hw_texture_filter(void);
+void hw_set_texture_filter_3d(int mode);
+int hw_texture_filter_3d(void);
 /* Die Filter-Variante wird im Hintergrund uebersetzt (~13 s); bis dahin
  * zeigt der interne Durchgang ungefiltert. on = 1: der erste gefilterte
  * Durchgang wartet stattdessen (--deterministic, Selbsttest). */
@@ -337,7 +345,7 @@ void hw_texture_filter_sync(int on);
  * uebersetzt, aus dem Plattencache. */
 void hw_set_specialized(int on);
 void hw_specialized_stats(int *states, int *built, int *loaded);
-/* "none"/"linear"/"xbrz"/"sharp" -> HW_TEXFILTER_* (-1 = unbekannt) bzw. zurueck. */
+/* "none"/"linear"/"xbrz"/"sharp"/"net"/"soft" -> HW_TEXFILTER_* (-1 = unbekannt) bzw. zurueck. */
 int hw_texture_filter_parse(const char *name);
 const char *hw_texture_filter_name(int mode);
 /* Selbsttest: Oberflaeche in interner Aufloesung zum Farbziel color_mem als

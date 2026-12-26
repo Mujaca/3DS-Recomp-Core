@@ -3583,9 +3583,10 @@ static void p_ip_tri(const PicaVertex *const t[3], HwVertex *out,
 }
 
 /* Zustand des Draws an den Hardware-Renderer; 0 = Software faellt ein. */
-static int p_hw_begin(ArmCpu *c)
+static int p_hw_begin(ArmCpu *c, const PicaVertex *v)
 {
     HwDrawState *stp = &g_hw_st;
+    const int world = v[0].pos[3] != 1.0f || v[1].pos[3] != 1.0f || v[2].pos[3] != 1.0f;
     if (!g_hw_st_valid || g_hw_st_cpu != c) {
         g_hw_st_ok = p_hw_supported();
         if (g_hw_st_ok) p_hw_state(stp, c);
@@ -3596,6 +3597,10 @@ static int p_hw_begin(ArmCpu *c)
     if (!g_hw_st_ok) {
         hw_sync_guest();
         return 0;
+    }
+    if (stp->world != world) {
+        stp->world = world;
+        g_hw_st_begun = 0;
     }
     if (!g_hw_st_begun || !hw_continue_draw(g_hw_st_serial)) {
         if (!hw_begin_draw(stp)) {
@@ -3639,7 +3644,7 @@ static void p_ip_edge_tri(ArmCpu *c, const PicaVertex v[3])
         float d = fmaxf(fabsf(a[3] - b[3]), fmaxf(fabsf(a[0] - b[0]), fabsf(a[1] - b[1])));
         if (!(d <= 0.6f * fminf(la, lb))) jump = 1;
     }
-    if (!p_hw_begin(c)) return;
+    if (!p_hw_begin(c, v)) return;
     det = v[0].pos[0] * (v[1].pos[1] * v[2].pos[3] - v[2].pos[1] * v[1].pos[3]) -
           v[0].pos[1] * (v[1].pos[0] * v[2].pos[3] - v[2].pos[0] * v[1].pos[3]) +
           v[0].pos[3] * (v[1].pos[0] * v[2].pos[1] - v[2].pos[0] * v[1].pos[1]);
@@ -3669,7 +3674,7 @@ static int p_hw_tri_clip(ArmCpu *c, const PicaVertex *in, int n)
     float half_x, half_y;
     int corner_x, corner_y, i, m = 0;
 
-    if (!p_hw_begin(c)) return 0;
+    if (!p_hw_begin(c, in)) return 0;
 
     half_x = p_f24_to_float(p_regs[0x41]);
     half_y = p_f24_to_float(p_regs[0x43]);
