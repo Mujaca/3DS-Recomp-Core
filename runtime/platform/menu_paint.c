@@ -1,5 +1,6 @@
 /* Zeichenflaeche des Optionsmenues, siehe menu_paint.h. Nur Fenster-Thread. */
 #include "menu_paint.h"
+#include "menu_theme.h"
 
 #include <windows.h>
 #include <math.h>
@@ -30,10 +31,31 @@ static void put(int x, int y, uint32_t rgb, float a)
     d[3] = (uint8_t)(oa * 255.0f + 0.5f);
 }
 
-void mp_backdrop(uint32_t top, uint32_t bottom)
+/* 1 = dunkles Feld des Musters */
+static int pattern_dark(int x, int y, int pattern, int cell)
+{
+    int u, v;
+    switch (pattern) {
+        case MT_PATTERN_DIAMONDS:
+            u = (x + y) / cell;
+            v = (x - y + 64 * cell) / cell;
+            return ((u + v) & 1) == 0;
+        case MT_PATTERN_SQUARES: return ((x / cell + y / cell) & 1) == 0;
+        case MT_PATTERN_STRIPES: return ((x + y) / cell & 1) == 0;
+        case MT_PATTERN_DOTS:           /* jede zweite Reihe versetzt */
+            v = y / cell;
+            u = (x + (v & 1) * cell / 2) % cell * 2 + 1 - cell;
+            v = y % cell * 2 + 1 - cell;
+            return (u * u + v * v) * 16 < cell * cell;
+        default: return 0;
+    }
+}
+
+void mp_backdrop(uint32_t top, uint32_t bottom, int pattern, float size, float mul)
 {
     int x, y, i;
-    const int cell = 24 * MP_SCALE;
+    int cell = (int)(size * MP_SCALE + 0.5f);
+    if (cell < 2) cell = 2;
     for (y = 0; y < MP_H; y++) {
         float t = (float)y / (MP_H - 1);
         float c[3];
@@ -42,8 +64,7 @@ void mp_backdrop(uint32_t top, uint32_t bottom)
                    (float)((bottom >> (16 - 8 * i)) & 255u) * t;
         for (x = 0; x < MP_W; x++) {
             uint8_t *d = g_px + ((size_t)y * MP_W + (size_t)x) * 4;
-            int u = (x + y) / cell, v = (x - y + 64 * cell) / cell;
-            float k = ((u + v) & 1) ? 1.0f : 0.93f;
+            float k = pattern_dark(x, y, pattern, cell) ? mul : 1.0f;
             for (i = 0; i < 3; i++) d[i] = (uint8_t)(c[i] * k + 0.5f);
             d[3] = 255;
         }
@@ -112,6 +133,14 @@ void mp_arrow(float cx, float cy, float size, int dir, uint32_t rgb, float alpha
 static HDC g_tdc;
 static uint32_t *g_tpx;
 static struct { int px; HFONT f; } g_font[6];
+static const wchar_t *g_face = L"Segoe UI";
+static int g_weight = FW_BOLD;
+
+void mp_font(const wchar_t *name, int weight)
+{
+    g_face = name;
+    g_weight = weight;
+}
 
 static int text_init(void)
 {
@@ -145,9 +174,9 @@ static HFONT font_for(int px)
         if (g_font[i].f && g_font[i].px == px) return g_font[i].f;
         if (!g_font[i].f) {
             g_font[i].px = px;
-            g_font[i].f = CreateFontW(-px, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
+            g_font[i].f = CreateFontW(-px, 0, 0, 0, g_weight, 0, 0, 0, DEFAULT_CHARSET,
                                       OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                                      VARIABLE_PITCH | FF_SWISS, L"Segoe UI");
+                                      VARIABLE_PITCH | FF_SWISS, g_face);
             return g_font[i].f;
         }
     }

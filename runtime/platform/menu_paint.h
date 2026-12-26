@@ -20,14 +20,17 @@ enum { MP_LEFT = 0, MP_CENTER = 1, MP_RIGHT = 2 };
 
 const uint8_t *mp_pixels(void);                 /* MP_W x MP_H RGBA */
 void mp_clear(void);                            /* ganz durchsichtig */
-/* Hintergrund: senkrechter Verlauf mit Rautenmuster, deckend. */
-void mp_backdrop(uint32_t top, uint32_t bottom);
+/* Hintergrund, deckend: senkrechter Verlauf, darauf ein Muster (MT_PATTERN_*,
+ * menu_theme.h) aus Feldern der Groesse size, die um mul dunkler sind. */
+void mp_backdrop(uint32_t top, uint32_t bottom, int pattern, float size, float mul);
 /* Gefuelltes abgerundetes Rechteck, alpha 0..1. */
 void mp_box(float x, float y, float w, float h, float r, uint32_t rgb, float alpha);
 /* Umriss der Breite t innerhalb des Rechtecks. */
 void mp_frame(float x, float y, float w, float h, float r, float t, uint32_t rgb, float alpha);
 /* Dreieck (Pfeil), dir -1 = nach links, 1 = nach rechts; Mitte cx, cy. */
 void mp_arrow(float cx, float cy, float size, int dir, uint32_t rgb, float alpha);
+/* Schrift fuer mp_text; vor dem ersten Text. weight wie bei Windows (400, 700). */
+void mp_font(const wchar_t *name, int weight);
 /* Eine Zeile Text; y ist die Mitte der Zeile, px die Schrifthoehe. x ist je
  * nach align linker Rand, Mitte oder rechter Rand. Liefert die Breite. */
 float mp_text(float x, float y, float px, int align, uint32_t rgb, float alpha, const wchar_t *s);

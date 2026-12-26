@@ -1,6 +1,7 @@
 /* Optionsmenue im Spiel, siehe options_menu.h. */
 #include "options_menu.h"
 #include "menu_paint.h"
+#include "menu_theme.h"
 #include "window.h"
 #include "hw_d3d11.h"
 #include "hw_present.h"
@@ -14,6 +15,15 @@
 typedef struct { const wchar_t *de, *en; } Txt;
 static int g_de;
 static const wchar_t *tr(const Txt *t) { return g_de ? t->de : t->en; }
+
+/* Beschriftung, die ein Spiel in menu.json ersetzen kann ("texts"). */
+static const wchar_t *themed(const char *key, const Txt *t)
+{
+    const MenuThemeText *o = g_menu_theme.texts;
+    for (; o->key != NULL; o++)
+        if (strcmp(o->key, key) == 0) return g_de ? o->de : o->en;
+    return tr(t);
+}
 
 enum { TAB_VIEW, TAB_TOUCH, TAB_GAME, TAB_ONLINE, TAB_KEYS, TAB_N };
 static const Txt k_tabs[TAB_N] = {
@@ -75,7 +85,7 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
     { TAB_ONLINE, { L"Server", L"Server" },
       { L"A: eintippen, Strg+V f\u00fcgt ein", L"A: type it, Ctrl+V pastes" } },
     { TAB_ONLINE, { L"Verbindung", L"Connection" },
-      { L"Erst verbinden, dann im Spiel zum Schalter", L"Connect first, then visit the clerk" } },
+      { L"Erst verbinden, dann im Spiel lokal spielen", L"Connect first, then play locally in the game" } },
 };
 
 static const Txt k_on = { L"An", L"On" }, k_off = { L"Aus", L"Off" };
@@ -139,6 +149,7 @@ void opt_init(int language)
 {
     g_lang = language;
     g_de = language == 3;
+    mp_font(g_menu_theme.font, g_menu_theme.weight);
 }
 
 void opt_button(int style, float cx, float cy)
@@ -624,17 +635,35 @@ int opt_frame(const OptInput *in)
 }
 
 /* ---- Bild ---- */
-#define C_TEXT MP_RGB(255, 250, 232)
-#define C_GOLD MP_RGB(255, 214, 92)
-#define C_BROWN MP_RGB(92, 46, 12)
-#define C_PILL MP_RGB(122, 66, 16)
-#define C_PILL_SEL MP_RGB(168, 98, 14)
+#define T g_menu_theme
 
-static void pill(float x, float y, float w, float h, int sel, int on)
+/* Heller Text, je nach Aussehen mit Schatten */
+static void text(float x, float y, float px, int align, uint32_t rgb, float a, const wchar_t *s)
 {
-    if (sel) mp_box(x - 2, y - 2, w + 4, h + 4, h * 0.5f + 2, MP_RGB(255, 246, 170), 0.55f);
-    mp_box(x, y, w, h, h * 0.5f, sel ? C_PILL_SEL : C_PILL, on ? 1.0f : 0.6f);
-    mp_frame(x, y, w, h, h * 0.5f, 1.5f, C_GOLD, on ? 1.0f : 0.5f);
+    if (T.shadow > 0.0f) mp_text(x + 0.67f, y + 0.67f, px, align, 0, a * T.shadow, s);
+    mp_text(x, y, px, align, rgb, a, s);
+}
+
+/* Schaltflaeche: Zeile im Menue, Knopf in den Menues des Spiels */
+static void item(float x, float y, float w, float h, int sel, int on)
+{
+    float r = T.item_r < 0.0f ? h * 0.5f : T.item_r;
+    if (sel && T.select == MT_SEL_GLOW) mp_box(x - 2, y - 2, w + 4, h + 4, r + 2, T.glow, T.glow_a);
+    mp_box(x, y, w, h, r, sel ? T.item_sel : T.item, on ? 1.0f : 0.6f);
+    if (T.border_w > 0.0f)
+        mp_frame(x, y, w, h, r, T.border_w, sel ? T.border_sel : T.border, on ? 1.0f : 0.5f);
+    if (sel && T.select == MT_SEL_BAR) mp_box(x + 4, y + 4, 3, h - 8, 1.5f, T.accent, on ? 1.0f : 0.5f);
+}
+
+static void tab(int i, int on)
+{
+    float x = ROW_X + i * (TAB_W + 4);
+    int box = T.tabs == MT_TABS_BOX;
+    if (box) mp_box(x, TAB_Y, TAB_W, TAB_H, T.tab_r, on ? T.tab_sel : T.tab, on ? 1.0f : T.tab_a);
+    else if (on) mp_box(x + 4, TAB_Y + TAB_H - 2, TAB_W - 8, 2, 1, T.accent, 1.0f);
+    if (on && box) mp_text(x + TAB_W * 0.5f, TAB_Y + TAB_H * 0.5f, 12, MP_CENTER, T.tab_sel_text, 1.0f, tr(&k_tabs[i]));
+    else text(x + TAB_W * 0.5f, TAB_Y + TAB_H * 0.5f, 12, MP_CENTER, on ? T.tab_sel_text : box ? T.text : T.help,
+              on || box ? 1.0f : 0.65f, tr(&k_tabs[i]));
 }
 
 static void paint_row(int i, int idx)
@@ -650,10 +679,10 @@ static void paint_row(int i, int idx)
             { "LEFT", { L"Steuerkreuz links", L"D-pad left" } },
             { "RIGHT", { L"Steuerkreuz rechts", L"D-pad right" } },
             { "TOUCH_VIEW", { L"Touch klein/gro\u00df/aus", L"Touch small/big/off" } },
-            { "CIRCLE_UP", { L"Laufen: oben", L"Move up" } },
-            { "CIRCLE_DOWN", { L"Laufen: unten", L"Move down" } },
-            { "CIRCLE_LEFT", { L"Laufen: links", L"Move left" } },
-            { "CIRCLE_RIGHT", { L"Laufen: rechts", L"Move right" } },
+            { "CIRCLE_UP", { L"Schiebepad oben", L"Circle pad up" } },
+            { "CIRCLE_DOWN", { L"Schiebepad unten", L"Circle pad down" } },
+            { "CIRCLE_LEFT", { L"Schiebepad links", L"Circle pad left" } },
+            { "CIRCLE_RIGHT", { L"Schiebepad rechts", L"Circle pad right" } },
         };
         const char *ini = win_keymap_name(idx);
         wchar_t name[64];
@@ -661,24 +690,24 @@ static void paint_row(int i, int idx)
         size_t k;
         swprintf(name, 64, L"%hs", ini);
         for (k = 0; k < sizeof(labels) / sizeof(labels[0]); k++)
-            if (strcmp(labels[k].ini, ini) == 0) swprintf(name, 64, L"%ls", tr(&labels[k].name));
+            if (strcmp(labels[k].ini, ini) == 0) swprintf(name, 64, L"%ls", themed(ini, &labels[k].name));
         win_key_name(win_keymap_vk(idx), kn, sizeof(kn));
         swprintf(v, 64, L"%hs", kn);
-        pill(ROW_X, y + 2, ROW_W - 6, ROW_H - 4, sel, 1);
-        mp_text(ROW_X + 14, cy, 12, MP_LEFT, C_TEXT, 1.0f, name);
-        mp_text(230, cy, 12, MP_CENTER, C_GOLD, 1.0f, sel && g_capture ? tr(&press) : v);
+        item(ROW_X, y + 2, ROW_W - 6, ROW_H - 4, sel, 1);
+        text(ROW_X + 14, cy, 12, MP_LEFT, T.text, 1.0f, name);
+        text(230, cy, 12, MP_CENTER, T.value, 1.0f, sel && g_capture ? tr(&press) : v);
         return;
     }
     {
         int id = row_id(idx), on = row_enabled(id);
         float a = on ? 1.0f : 0.5f;
         row_value(id, v, 64);
-        pill(ROW_X, y + 2, ROW_W, ROW_H - 4, sel, on);
-        mp_text(ROW_X + 14, cy, 12, MP_LEFT, C_TEXT, a, tr(&k_rows[id].name));
-        mp_text((VAL_X + ROW_X + ROW_W) * 0.5f, cy, 12, MP_CENTER, C_GOLD, a, v);
+        item(ROW_X, y + 2, ROW_W, ROW_H - 4, sel, on);
+        text(ROW_X + 14, cy, 12, MP_LEFT, T.text, a, tr(&k_rows[id].name));
+        text((VAL_X + ROW_X + ROW_W) * 0.5f, cy, 12, MP_CENTER, T.value, a, v);
         if (sel && on) {
-            mp_arrow(VAL_X + 10, cy, 6, -1, C_TEXT, 1.0f);
-            mp_arrow(ROW_X + ROW_W - 10, cy, 6, 1, C_TEXT, 1.0f);
+            mp_arrow(VAL_X + 10, cy, 6, -1, T.text, 1.0f);
+            mp_arrow(ROW_X + ROW_W - 10, cy, 6, 1, T.text, 1.0f);
         }
     }
 }
@@ -694,34 +723,31 @@ static void paint(void)
     mp_clear();
     if (!g_open) {
         /* Knopf im Spiel: X im Kreis, daneben die Beschriftung */
-        const Txt *t = g_btn == OPT_BTN_PILL ? &pc_title : &title;
+        int in_menu = g_btn == OPT_BTN_PILL;
+        const wchar_t *t = in_menu ? themed("button_menu", &pc_title) : themed("button_title", &title);
         float a = btn_alpha();
         float x = g_btn_x - BTN_W / 2;
-        if (g_btn == OPT_BTN_PILL && a >= 1.0f) pill(x, g_btn_y - BTN_H / 2, BTN_W, BTN_H, 0, 1);
-        mp_box(x + 9, g_btn_y - 7, 14, 14, 7, MP_RGB(72, 48, 40), a);
-        mp_box(x + 10, g_btn_y - 6, 12, 12, 6, MP_RGB(255, 250, 236), a);
-        mp_text(x + 16, g_btn_y, 10, MP_CENTER, MP_RGB(72, 48, 40), a, L"X");
-        mp_text(x + 28, g_btn_y, 13, MP_LEFT, g_btn == OPT_BTN_PILL ? C_TEXT : MP_RGB(72, 32, 24),
-                a, tr(t));
+        if (in_menu && a >= 1.0f) item(x, g_btn_y - BTN_H / 2, BTN_W, BTN_H, 0, 1);
+        mp_box(x + 9, g_btn_y - 7, 14, 14, 7, T.btn_ink, a);
+        mp_box(x + 10, g_btn_y - 6, 12, 12, 6, T.btn_face, a);
+        mp_text(x + 16, g_btn_y, 10, MP_CENTER, T.btn_ink, a, L"X");
+        if (in_menu) text(x + 28, g_btn_y, 13, MP_LEFT, T.text, a, t);
+        else mp_text(x + 28, g_btn_y, 13, MP_LEFT, T.btn_text, a, t);
         return;
     }
-    mp_backdrop(MP_RGB(250, 190, 34), MP_RGB(196, 88, 30));
-    mp_box(-4, -4, 328, 27, 0, C_BROWN, 0.55f);
-    mp_text(8, 11, 14, MP_LEFT, C_TEXT, 1.0f, tr(&title));
-    mp_text(312, 11, 11, MP_RIGHT, C_TEXT, 0.9f, L"L / R");
+    mp_backdrop(T.bg_top, T.bg_bottom, T.pattern, T.pattern_size, T.pattern_mul);
+    mp_box(-4, -4, 328, 27, 0, T.bar, T.bar_a);
+    text(8, 11, 14, MP_LEFT, T.text, 1.0f, themed("title", &title));
+    text(312, 11, 11, MP_RIGHT, T.text, 0.9f, L"L / R");
     for (i = 0; i < TAB_N; i++) {
-        float x = ROW_X + i * (TAB_W + 4);
-        int on = i == g_tab;
-        mp_box(x, TAB_Y, TAB_W, TAB_H, 6, on ? MP_RGB(255, 247, 214) : C_BROWN, on ? 1.0f : 0.5f);
-        mp_text(x + TAB_W * 0.5f, TAB_Y + TAB_H * 0.5f, 12, MP_CENTER, on ? C_BROWN : C_TEXT, 1.0f,
-                tr(&k_tabs[i]));
+        tab(i, i == g_tab);
     }
     n = row_count();
     for (i = 0; i < ROWS_VISIBLE && g_top + i < n; i++) paint_row(i, g_top + i);
     if (n > ROWS_VISIBLE) {
         float h = 150.0f * ROWS_VISIBLE / n;
-        mp_box(311, ROW_Y, 5, 150, 2.5f, C_BROWN, 0.4f);
-        mp_box(311, ROW_Y + (150.0f - h) * g_top / (n - ROWS_VISIBLE), 5, h, 2.5f, C_GOLD, 1.0f);
+        mp_box(311, ROW_Y, 5, 150, 2.5f, T.bar, 0.4f);
+        mp_box(311, ROW_Y + (150.0f - h) * g_top / (n - ROWS_VISIBLE), 5, h, 2.5f, T.accent, 1.0f);
     }
     if (g_edit >= 0) {
         /* Lange Adressen: das Ende zeigen, dort wird getippt. */
@@ -739,14 +765,15 @@ static void paint(void)
                 win_key_name(win_keymap_vk(i), kn, sizeof(kn));
         swprintf(help, 96, tr(&h), kn);
     } else {
-        swprintf(help, 96, L"%ls",
-                 g_tab == TAB_KEYS ? tr(&keys_help) : tr(&k_rows[row_id(g_sel)].help));
+        int id = row_id(g_sel);
+        swprintf(help, 96, L"%ls", g_tab == TAB_KEYS ? tr(&keys_help)
+                 : id == R_STATE ? themed("connection_help", &k_rows[id].help) : tr(&k_rows[id].help));
     }
-    mp_text(ROW_X, 210, 11, MP_LEFT, C_TEXT, 1.0f, help);
-    mp_box(-4, FOOT_Y, 328, 24, 0, C_BROWN, 0.55f);
-    mp_box(218, FOOT_Y + 2, 16, 16, 8, C_GOLD, 1.0f);
-    mp_text(226, FOOT_Y + 10, 12, MP_CENTER, C_BROWN, 1.0f, L"B");
-    mp_text(238, FOOT_Y + 10, 12, MP_LEFT, C_TEXT, 1.0f, tr(&close));
+    mp_text(ROW_X, 210, 11, MP_LEFT, T.help, 1.0f, help);
+    mp_box(-4, FOOT_Y, 328, 24, 0, T.bar, T.bar_a);
+    mp_box(218, FOOT_Y + 2, 16, 16, 8, T.accent, 1.0f);
+    mp_text(226, FOOT_Y + 10, 12, MP_CENTER, T.on_accent, 1.0f, L"B");
+    text(238, FOOT_Y + 10, 12, MP_LEFT, T.text, 1.0f, tr(&close));
 }
 
 const uint8_t *opt_image(unsigned *serial)

@@ -70,6 +70,8 @@ A game folder contains
 * `game.json`: `product_code`, `title`, `username` (console name, at most 10
   characters)
 * `seeds.txt` (optional): function addresses the scanner does not find
+* `menu.json` (optional): look of the options menu, see
+  [`docs/MENU.md`](docs/MENU.md)
 * `port/*.c` (optional): code for this game only, interface in
   [`runtime/game_port.h`](runtime/game_port.h)
 * your dump, **never committed**

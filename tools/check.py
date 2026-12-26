@@ -19,7 +19,7 @@ TESTS = [
     ["tools/test_pica_c.py"], ["tests/fs_archive_test.py"], ["tests/hid_ring_test.py"],
     ["tests/hid_shmem_test.py"], ["tests/romfs_overlay_test.py"], ["tests/sched_selftest.py"],
     ["tests/trace_test.py"], ["tests/scan_test.py"], ["tests/uds_net_test.py"], ["tests/upscale_test.py"],
-    ["tests/icon_test.py"],
+    ["tests/icon_test.py"], ["tests/menu_test.py"],
 ]
 
 

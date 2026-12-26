@@ -260,12 +260,17 @@ def main():
     with open(cfg, "w", encoding="ascii") as f:
         f.write(text)
 
+    import menu_theme
+    theme_c = os.path.join(build, "menu_theme.c")     # Aussehen des Optionsmenues (menu.json)
+    menu_theme.write(game_dir, theme_c)
+
     flags = cflags()
     jobs = [(os.path.join(gen_dir, n), os.path.join(obj_dir, "gen_" + n[:-2] + ".o"), flags)
             for n in sorted(os.listdir(gen_dir)) if n.endswith(".c")]
     rt = flags + ["-include", cfg]
     jobs += [(os.path.join(RUNTIME, s), os.path.join(obj_dir, "rt_" + s.replace("/", "_")[:-2] + ".o"),
               rt + lua_flags()) for s in SOURCES]
+    jobs.append((theme_c, os.path.join(obj_dir, "rt_menu_theme.o"), rt))
     port = os.path.join(game_dir, "port")       # spielspezifischer Code (game_port.h)
     port_c = sorted(n for n in os.listdir(port) if n.endswith(".c")) if os.path.isdir(port) else []
     jobs += [(os.path.join(port, n), os.path.join(obj_dir, "port_" + n[:-2] + ".o"), rt) for n in port_c]
