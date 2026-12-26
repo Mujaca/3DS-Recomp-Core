@@ -97,6 +97,29 @@ def run(x, w, og, world=0, alpha=0):
     return net * (1 - sm) + lin * sm
 
 
+def umlaut(exe, t):
+    """Zwei Punkte von je einem Texel mit halbheller Luecke ueber einem "u"
+    bleiben getrennt; ohne Buchstaben darunter bleibt alles beim Netz."""
+    bad = 0
+    for name, letter in (("Umlaut", 1), ("kein Umlaut", 0)):
+        im = np.zeros((32, 32, 4), np.uint8)
+        im[..., :3] = 255
+        im[10, (12, 14), 3], im[10, 13, 3], im[9, 12:15, 3] = 250, 160, 90
+        if letter:
+            im[12:20, (11, 15), 3] = im[19, 11:16, 3] = 250
+        a, b = os.path.join(t, "in.raw"), os.path.join(t, "out.raw")
+        open(a, "wb").write(np.array([32, 32, 0, 0, 1], np.int32).tobytes() + im.tobytes())
+        if subprocess.run([exe, a, b], stdout=subprocess.DEVNULL).returncode:
+            print("FEHLER", name)
+            return 1
+        al = np.fromfile(b, np.uint8).reshape(128, 128, 4)[36:44, :, 3].max(0).astype(int)
+        left, gap, right = al[48:52].max(), al[53:55].max(), al[56:60].max()
+        ok = (min(left, right) > 200 and gap < 40) if letter else gap > 100
+        print("%-11s links %d, Luecke %d, rechts %d%s" % (name, left, gap, right, "" if ok else "  FEHLER"))
+        bad += not ok
+    return bad
+
+
 def main():
     from build import zig                              # derselbe Compiler wie der Port
     r = np.random.RandomState(5)
@@ -139,6 +162,7 @@ def main():
             d = np.abs(got - want * 255).max()
             print("%-9s groesste Abweichung %.2f / 255" % (name, d))
             bad += d > 3
+        bad += umlaut(exe, t)
     print("ok" if not bad else "FEHLER")
     return 1 if bad else 0
 

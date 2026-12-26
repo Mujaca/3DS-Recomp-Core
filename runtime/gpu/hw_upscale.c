@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <d3dcompiler.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -651,6 +652,106 @@ static void pass(int net, int in, int out, int tw, int th)
     ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 3, no_srv);
 }
 
+/* Umlautpunkte. In kleinen Beschriftungen (Knopftexte) ist jeder Punkt ein
+ * Texel breit und die Luecke dazwischen nur ein Texel mit halber Helligkeit;
+ * das Netz macht daraus einen Balken. Das Muster selbst ist eindeutig: zwei
+ * gleich helle Texel mit Abstand 2, ringsum leer, darunter ein Buchstabe.
+ * Dort werden zwei runde Punkte gezeichnet. */
+#define DOT_W 5                         /* Feld in Texeln, linker Punkt in Spalte 1 */
+#define DOT_UP 2
+#define DOT_H 14                        /* Zeilen im vierfachen Bild */
+
+typedef struct { const unsigned char *p; int w, h, dark; } DotSrc;
+
+static float ink(const DotSrc *s, int x, int y)
+{
+    const unsigned char *q;
+    float l;
+    if (x < 0 || y < 0 || x >= s->w || y >= s->h) return 0.0f;
+    q = s->p + (y * s->w + x) * 4;
+    l = (q[0] * 2.0f + q[1] * 5.0f + q[2]) / 8.0f;
+    return q[3] * (s->dark ? 255.0f - l : l) / 255.0f;
+}
+
+static float ink_max(const DotSrc *s, int x0, int x1, int y0, int y1)
+{
+    float m = 0.0f, v;
+    int x, y;
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++) if ((v = ink(s, x, y)) > m) m = v;
+    return m;
+}
+
+static int dots_at(const DotSrc *s, int x, int y)
+{
+    float l = ink(s, x, y), r, p;
+    if (l < 110.0f) return 0;
+    r = ink(s, x + 2, y);
+    p = l < r ? l : r;
+    return p >= 110.0f && l <= 1.4f * p && r <= 1.4f * p && ink(s, x + 1, y) <= 0.78f * p &&
+           ink_max(s, x - 1, x + 3, y - 2, y - 2) <= 0.2f * p &&
+           ink_max(s, x - 1, x + 3, y - 1, y - 1) <= 0.62f * p &&
+           ink_max(s, x - 2, x - 2, y - 1, y) <= 0.3f * p &&
+           ink_max(s, x + 4, x + 4, y - 1, y) <= 0.3f * p &&
+           ink(s, x - 1, y) <= 0.55f * p && ink(s, x + 3, y) <= 0.55f * p &&
+           ink_max(s, x, x + 2, y + 1, y + 1) <= 0.62f * p &&
+           ink_max(s, x - 1, x + 3, y + 2, y + 3) >= 0.75f * p;
+}
+
+static void dots_draw(const DotSrc *s, ID3D11Texture2D *tex, int x, int y)
+{
+    unsigned char px[DOT_H][DOT_W * 4][4];
+    const unsigned char *a = s->p + (y * s->w + x) * 4, *b = a + 8;
+    float cx[2], cy = 0.0f, sum = 0.0f, peak = ink(s, x, y), rad, v;
+    D3D11_BOX box;
+    int i, j, k, x0 = (x - 1) * 4, y0 = (y - DOT_UP) * 4;
+    if (x < 1 || y < DOT_UP || x + 4 > s->w || (y + 2) * 4 > s->h * 4) return;
+    if (ink(s, x + 2, y) > peak) peak = ink(s, x + 2, y);
+    /* Mitte und Groesse aus der Verteilung auf die Nachbartexel */
+    for (k = 0; k < 2; k++) {
+        float n = 0.0f, m = 0.0f;
+        for (i = k; i < k + 2; i++)
+            for (j = -1; j <= 0; j++) {
+                v = ink(s, x - 1 + (k ? i + 2 : i), y + j);
+                n += v; m += v * (float)(k ? i + 2 : i); cy += v * (float)(j + DOT_UP);
+            }
+        cx[k] = (m / n + 0.5f) * 4.0f;
+        sum += n;
+    }
+    cy = (cy / sum + 0.5f) * 4.0f;
+    rad = (float)sqrt(sum / peak / 2.0f / 3.14159f);
+    rad = 4.0f * (rad < 0.72f ? 0.72f : rad > 0.8f ? 0.8f : rad);
+    for (j = 0; j < DOT_H; j++)
+        for (i = 0; i < DOT_W * 4; i++) {
+            /* neben den Punkten die eigene Farbe: sonst zieht das Mischen mit
+               der naechsten Zeile eine helle Naht */
+            const unsigned char *o = s->p + ((y - DOT_UP + j / 4) * s->w + x - 1 + i / 4) * 4;
+            float c = -9.0f;
+            for (k = 0; k < 2; k++) {
+                float dx = (float)i + 0.5f - cx[k], dy = (float)j + 0.5f - cy;
+                v = rad + 0.5f - (float)sqrt(dx * dx + dy * dy);
+                if (v > c) c = v;
+            }
+            for (k = 0; k < 3; k++) px[j][i][k] = c > 0.0f || (c > -1.5f && j < DOT_H - 1) ? (unsigned char)((a[k] + b[k]) / 2) : o[k];
+            if (c < 0.0f) c = 0.0f;
+            px[j][i][3] = (unsigned char)((c > 1.0f ? 1.0f : c) * (float)(a[3] > b[3] ? a[3] : b[3]) + 0.5f);
+        }
+    box.left = (UINT)x0; box.top = (UINT)y0; box.front = 0;
+    box.right = box.left + DOT_W * 4; box.bottom = box.top + DOT_H; box.back = 1;
+    ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)tex, 0, &box, px, DOT_W * 16, 0);
+}
+
+static void dots(const HwuEntry *e)
+{
+    DotSrc s;
+    int x, y;
+    s.p = e->rgba; s.w = (int)e->k.w; s.h = (int)e->k.h;
+    for (s.dark = 0; s.dark < 2; s.dark++)
+        for (y = DOT_UP; y < s.h - 3; y++)
+            for (x = 1; x < s.w - 3; x++)
+                if (dots_at(&s, x, y)) dots_draw(&s, e->tex, x, y);
+}
+
 void hwu_step(int texels)
 {
     if (g_dev == NULL || g_wait == 0 || !prepare()) return;
@@ -677,6 +778,7 @@ void hwu_step(int texels)
         if (g_tx >= (int)g_job->k.w) { g_tx = 0; g_ty += TILE; }
         if (g_ty >= (int)g_job->k.h) {
             HwuEntry *e = g_job;
+            if (e->k.opacity && !e->k.world) dots(e);
             ID3D11DeviceContext_GenerateMips(g_ctx, e->srv);
             free(e->rgba);
             e->rgba = NULL;
