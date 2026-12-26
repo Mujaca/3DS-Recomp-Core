@@ -1,31 +1,124 @@
-# Core: statische Recompilation fuer Nintendo 3DS
+# 3DS Recomp Core
 
-Gemeinsamer Kern fuer native PC-Ports einzelner 3DS-Spiele: Recompiler
-(ARM11 -> C), Runtime (Kernel, Dienste, PICA200, DSP, Eingabe) und Werkzeuge.
-Er enthaelt **keine Spieldaten, keinen Spielcode und keine Schluessel** und
-keine Adressen eines bestimmten Spiels.
+The shared core for native Windows ports of Nintendo 3DS games built by
+**static recompilation** – no emulator at runtime. A game's ARM11 code is
+translated ahead of time into C (`tools/recomp`), and the runtime (`runtime/`)
+provides the 3DS kernel, system services, the PICA200 GPU (software rasterizer
+and a Direct3D 11 renderer), DSP audio and input. The
+[Azahar](https://github.com/azahar-emu/azahar) emulator served only as a
+reference for reading and comparing behaviour; none of its code is linked.
 
-Herkunft: Kopie aus
-[Professor-Layton-Azran-Recompilation](https://github.com/Mujaca/Professor-Layton-Azran-Recompilation),
-siehe erster Commit. Lizenz: GPL-3.0.
+**This repository contains no game code, assets or keys**, and no addresses of
+a particular game are built in. Each game lives in its own repository next to
+this one and needs your own legally dumped copy.
 
-## Spielordner
+## Disclaimer
+This project was made almost entirely with AI (mainly DeepSeek V4.1-Flash,
+Claude Opus 5.5 and Claude Opus 5.6). It is a personal experiment to explore
+what AI is capable of. If you dislike the use of AI, please don't use this
+project.
 
-Ein Spiel liegt in einem eigenen Repo mit
+Yes, I am a software engineer, and no, I have almost no experience in this
+field. Part of me simply wanted to try it. I do think AI is a powerful and
+interesting tool, and I find the technology fascinating. At the same time, what
+it is capable of scares me: many questions remain unanswered, and there are
+things that worry me. But exploring those questions wasn't the goal of this
+project.
 
-- `game.json`: `product_code`, `title`, `username` (Konsolenname, max. 10 Zeichen)
-- `seeds.txt` (optional): Funktionsadressen, die der Scanner nicht findet
-- dem eigenen, entschluesselten Dump (`.3ds`), **nie versioniert**
+I am well aware of both the benefits and the downsides of AI. If you just want
+to harass me for using it, I will block you.
+
+## Status
+
+Work in progress. The core grew out of
+[Professor-Layton-Azran-Recompilation](https://github.com/Mujaca/Professor-Layton-Azran-Recompilation)
+(see the first commit) and was then made game-independent. Expect to add
+missing system services and function entry points for a game that has not been
+tried yet; it is not a "drop in any ROM" tool.
+
+What the runtime offers to every port:
+
+* options menu inside the game (window, resolution, filters, volume, language,
+  key bindings), keyboard and XInput gamepads
+* internal resolution up to 10x, anti-aliasing, texture filters including a
+  small neural network that redraws text and 2D graphics
+* in-between frames for 60 or 120 FPS from real geometry
+* both screens in one window, separate windows, or the touch screen as a small
+  inset
+* local wireless (`nwm::UDS`) between several windows on one PC or through a
+  relay server
+* mods: replacement files and sandboxed Lua scripts
+
+## Requirements
+
+* Windows 10/11 (x64), a GPU with Direct3D 11
+* Python 3.10+
+* A **decrypted** dump of your own cartridge (`.3ds`, e.g. made with GodMode9
+  on your own console)
 
 ```powershell
 pip install pyctr capstone keystone-engine unicorn ziglang
-python tools/prepare.py --game <spielordner>
-python tools/build.py --game <spielordner>
 ```
 
-`out/` und `build/` im Spielordner enthalten Spieldaten bzw. daraus erzeugten
-Code. Beides darf nicht weitergegeben werden.
+The C compiler comes with `ziglang`.
+
+## Using it for a game
+
+A game folder contains
+
+* `game.json`: `product_code`, `title`, `username` (console name, at most 10
+  characters)
+* `seeds.txt` (optional): function addresses the scanner does not find
+* `port/*.c` (optional): code for this game only, interface in
+  [`runtime/game_port.h`](runtime/game_port.h)
+* your dump, **never committed**
+
+```powershell
+python tools/prepare.py --game <game folder>   # extract your dump
+python tools/build.py --game <game folder>     # recompile + compile -> out/port.exe
+```
+
+The first build takes a few minutes. `out/` and `build/` in the game folder
+contain game data or code generated from it: do not share them, and keep them
+in the game repository's `.gitignore`.
+
+## Repository layout
+
+```
+tools/recomp/      ARM11 -> C recompiler
+tools/upscale/     training and export of the texture filter network
+tools/             prepare, build, tests, mod kit
+runtime/cpu/       CPU state, instruction semantics
+runtime/kernel/    SVCs, threads, IPC, 3DS services
+runtime/gpu/       PICA200 (software rasterizer, D3D11 renderer), texture decoders
+runtime/audio/     DSP emulation (HLE), audio output
+runtime/net/       local wireless, relay connection
+runtime/platform/  Win32 window, input, options menu
+runtime/modding/   mod Lua host and function hooks
+third_party/       vendored Lua 5.4 sources (MIT)
+tests/             recompiler, GPU, audio and runtime self-tests
+docs/              reference notes on the 3DS (German)
+```
+
+Comments, commit messages and `docs/` are mostly German. Some comments refer to
+documents that only exist in the
+[Layton repository](https://github.com/Mujaca/Professor-Layton-Azran-Recompilation/tree/master/docs).
 
 ## Tests
 
-`python tools/check.py` fuehrt alle Selbsttests parallel aus (ohne Spieldaten).
+```powershell
+pip install numpy pillow
+python tools/check.py
+```
+
+runs all self-tests in parallel. No game data is needed.
+
+## Legal
+
+This project is not affiliated with or endorsed by Nintendo. No ROM, game code,
+assets or keys are distributed here; you must own the game and dump it
+yourself.
+
+The source code is licensed under the
+[GNU General Public License v3.0](LICENSE). Third-party code keeps its own
+license, see [`third_party/README.md`](third_party/README.md).
