@@ -39,6 +39,7 @@ void win_on_mouse(void *hwnd, int x, int y, int button); /* button: 1 gedrueckt,
 void win_on_size(void *hwnd);
 void win_on_paint(void *hwnd);
 void win_on_blur(void *next);                           /* next: Fenster mit neuem Fokus */
+void win_on_replace(void *hwnd);                        /* vor dem Ersetzen des Fensters */
 int win_cursor_mode(void);
 int win_is_pane(void *hwnd);
 

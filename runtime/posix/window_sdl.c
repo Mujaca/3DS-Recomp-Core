@@ -14,6 +14,10 @@
 
 #include "vk_surface.h"
 
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
+
 #ifdef __APPLE__
 #define KMOD_CMD (SDL_KMOD_CTRL | SDL_KMOD_GUI)         /* Cmd+V wie Strg+V */
 #else
@@ -50,6 +54,31 @@ static float density(HostWin *h)
     return w > 0 && pw > 0 ? (float)pw / (float)w : 1.0f;
 }
 
+#ifdef __linux__
+/* Xlib beendet das Programm bei jedem Protokollfehler, auch bei harmlosen: der
+ * Treiber oder SDL fragt ein Fenster ab, das es gerade nicht mehr gibt. Hier
+ * wird der Fehler nur gemeldet; der Aufruf selbst liefert ihn auch zurueck.
+ * SDL reicht Fehler, die es selbst abfaengt, nicht weiter. */
+typedef struct { int type; void *dpy; unsigned long id, serial; unsigned char code, major, minor; } XErr;
+
+static int x_error(void *dpy, XErr *e)
+{
+    static volatile LONG n;
+    (void)dpy;
+    if (InterlockedIncrement(&n) <= 20)
+        fprintf(stderr, "[x11] Fehler %d bei Aufruf %d.%d, Objekt 0x%lX\n", e->code, e->major, e->minor, e->id);
+    return 0;
+}
+
+static void x_errors(void)
+{
+    void *x = dlopen("libX11.so.6", RTLD_NOW | RTLD_NOLOAD);    /* nur, wenn SDL es benutzt */
+    void *(*set)(int (*)(void *, XErr *)) = NULL;
+    if (x) *(void **)&set = dlsym(x, "XSetErrorHandler");
+    if (set) set(x_error);
+}
+#endif
+
 /* ---- Vulkan-Flaeche ---- */
 /* Der Renderer startet vor dem Fenster, braucht aber schon die Erweiterungen
  * des Bildschirmsystems: SDL faengt also an, sobald einer von beiden fragt. */
@@ -65,6 +94,9 @@ static int start(void)
         printf("[sdl] kein Bildschirm: %s\n", S->GetError());
         return 0;
     }
+#ifdef __linux__
+    x_errors();
+#endif
     state = 1;
     return 1;
 }
@@ -350,6 +382,7 @@ void host_draw(void *hwnd, const uint8_t *canvas, int cw, const WinView *views, 
         int w, hh, x, y, full = (S->GetWindowFlags(h->w) & SDL_WINDOW_FULLSCREEN) != 0;
         S->GetWindowSize(h->w, &w, &hh);
         S->GetWindowPosition(h->w, &x, &y);
+        win_on_replace(h);      /* Vulkan-Flaeche haengt noch am alten Fenster */
         S->DestroyWindow(h->w);
         if (!make(h, h->title, w, hh, 0)) return;
         S->SetWindowPosition(h->w, x, y);

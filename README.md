@@ -110,6 +110,7 @@ runtime/modding/   mod Lua host and function hooks
 third_party/       vendored Lua 5.4 sources, Vulkan and SDL3 headers
 tests/             recompiler, GPU, audio and runtime self-tests
 docs/              reference notes on the 3DS (German)
+                   SERVICES.md: draft for reworking the system services
 ```
 
 Comments, commit messages and `docs/` are mostly German. Some comments refer to

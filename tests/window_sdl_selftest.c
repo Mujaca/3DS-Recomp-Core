@@ -22,6 +22,7 @@ void win_on_mouse(void *w, int x, int y, int k) { char b[60]; (void)w; snprintf(
 void win_on_size(void *w) { (void)w; add("size "); }
 void win_on_paint(void *w) { (void)w; }
 void win_on_blur(void *w) { (void)w; add("blur "); }
+void win_on_replace(void *w) { (void)w; }
 int win_cursor_mode(void) { return 0; }
 int win_is_pane(void *w) { (void)w; return 1; }
 const char *vk_lib_path;

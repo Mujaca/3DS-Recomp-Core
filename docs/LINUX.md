@@ -49,6 +49,9 @@ Windows wird davon nichts mitgebaut.
 `d3d11.h` stammt aus den MinGW-Headern von zig. Es liefert nur Namen und Typen;
 die Umsetzung ist `gpu/vk_d3d.c` ([VULKAN.md](VULKAN.md)).
 
+Xlib beendet ein Programm sonst bei jedem Protokollfehler. `window_sdl.c` meldet
+sie nur (`[x11] Fehler ...` im Protokoll).
+
 `wchar_t` hat hier 32 Bit, der Gast rechnet mit UTF-16. Gaststrings also nie
 umdeuten, sondern umsetzen (`U16`, `WIDE` in `kernel/romfs_overlay.c`).
 

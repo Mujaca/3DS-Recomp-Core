@@ -598,6 +598,11 @@ static int overlay_lines(const void *pane, const char *out[10]) {
     return n;
 }
 
+/* Das Fenstersystem ersetzt das Fenster: erst die Ausgabe davon loesen. */
+void win_on_replace(void *hwnd) {
+    if (g_detach_fn) g_detach_fn(hwnd);
+}
+
 static void draw(WinPane *p) {
     const char *lines[10];
     int nlines = overlay_lines(p, lines);
@@ -611,6 +616,7 @@ static void draw(WinPane *p) {
         info.nviews = p->nviews;
         info.status = lines;
         info.nstatus = nlines;
+        if (info.client_w <= 0 || info.client_h <= 0) return;   /* minimiert */
         if (g_present_fn(&info)) return;
     }
     host_draw(p->hwnd, g_dib, g_w, p->view, p->nviews, lines, nlines);

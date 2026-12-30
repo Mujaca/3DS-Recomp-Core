@@ -225,6 +225,7 @@ struct VkdChain {
     int acq_i;
     uint32_t cur;
     int have;
+    int dead;                   /* Flaeche verloren: Kette neu anlegen */
 };
 
 static struct {
@@ -2578,6 +2579,12 @@ static void chain_drop(VkdChain *c)
     c->have = 0;
 }
 
+static int chain_ok(VkdChain *c, VkResult r, const char *what)
+{
+    if (r == VK_ERROR_SURFACE_LOST_KHR) c->dead = 1;
+    return ok(r, what);
+}
+
 static int chain_make(VkdChain *c, int w, int h)
 {
     VkSurfaceCapabilitiesKHR cap;
@@ -2588,7 +2595,7 @@ static int chain_make(VkdChain *c, int w, int h)
     VkImage img[8];
     uint32_t nf = 64, np = 16, n = 8, i;
     chain_drop(c);
-    if (!ok(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, c->surf, &cap), "Fensterflaeche")) return 0;
+    if (!chain_ok(c, vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, c->surf, &cap), "Fensterflaeche")) return 0;
     c->w = w; c->h = h;
     if (cap.currentExtent.width != 0xFFFFFFFFu) { w = (int)cap.currentExtent.width; h = (int)cap.currentExtent.height; }
     if (w <= 0 || h <= 0) return 0;
@@ -2622,7 +2629,7 @@ static int chain_make(VkdChain *c, int w, int h)
     ci.compositeAlpha = (cap.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
         ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     ci.clipped = VK_TRUE;
-    if (!ok(vkCreateSwapchainKHR(V.dev, &ci, NULL, &c->sc), "vkCreateSwapchainKHR")) { c->sc = VK_NULL_HANDLE; return 0; }
+    if (!chain_ok(c, vkCreateSwapchainKHR(V.dev, &ci, NULL, &c->sc), "vkCreateSwapchainKHR")) { c->sc = VK_NULL_HANDLE; return 0; }
     if (vkGetSwapchainImagesKHR(V.dev, c->sc, &n, img) < 0) return 0;
     c->n = (int)n; c->fmt = ci.imageFormat;
     for (i = 0; i < n; i++) {
@@ -2683,7 +2690,7 @@ ID3D11RenderTargetView *vkd_chain_begin(VkdChain *c, int w, int h, int *again)
     r = vkAcquireNextImageKHR(V.dev, c->sc, 0, c->acq[k], VK_NULL_HANDLE, &c->cur);
     if (r == VK_NOT_READY || r == VK_TIMEOUT) { *again = 1; return NULL; }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { chain_drop(c); *again = 1; return NULL; }
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { ok(r, "vkAcquireNextImageKHR"); return NULL; }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { chain_ok(c, r, "vkAcquireNextImageKHR"); return NULL; }
     submit();                           /* nur die Ausgabe wartet auf das Fensterbild */
     c->acq_i = (k + 1) % 9;
     c->acq_serial[k] = V.serial;
@@ -2714,9 +2721,13 @@ int vkd_chain_present(VkdChain *c)
     pi.pSwapchains = &c->sc;
     pi.pImageIndices = &c->cur;
     r = vkQueuePresentKHR(V.q, &pi);
+    if (r == VK_ERROR_SURFACE_LOST_KHR) c->dead = 1;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { chain_drop(c); return 1; }
     return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
 }
+
+int vkd_chain_dead(const VkdChain *c) { return c->dead; }
+int vkd_lost(void) { return V.lost; }
 
 void vkd_chain_destroy(VkdChain *c)
 {

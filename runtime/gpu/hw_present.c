@@ -80,6 +80,7 @@ typedef struct {
     VkdChain *vk;                       /* statt sc: Ausgabe mit Vulkan */
     ID3D11RenderTargetView *rtv;        /* mit vk nur waehrend eines Bildes, nicht gehalten */
     int w, h;
+    int shown;                  /* Vulkan: hat schon ein Bild gezeigt */
 } HwpChain;
 
 static int g_on;
@@ -596,6 +597,11 @@ int hwp_frame(const unsigned char *mem, size_t mem_size, const HwpScreen scr[2],
 static HwpChain *chain_vk(HWND hwnd, int cw, int ch)
 {
     HwpChain *c = NULL;
+    for (int k = 0; k < 2; k++)
+        if (g_chain[k].vk && vkd_chain_dead(g_chain[k].vk)) {
+            chain_free(&g_chain[k]);
+            memset(&g_chain[k], 0, sizeof(g_chain[k]));
+        }
     int i, again, tries;
     for (i = 0; i < 2; i++)
         if (g_chain[i].vk && g_chain[i].hwnd == hwnd) c = &g_chain[i];
@@ -840,7 +846,14 @@ int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
     hw_lock();
     if (pd_on()) t_lock = pd_now_us();
     c = vkd_active() ? chain_vk((HWND)hwnd, cw, ch) : chain_for((HWND)hwnd, cw, ch);
-    if (c == NULL) goto out;
+    if (c == NULL) {
+        /* Vulkan: verdeckt, minimiert oder gerade umgebaut gibt es kein Bild.
+           Das Bild entfaellt, die Kette bleibt. Nur wenn Vulkan dauerhaft
+           ausfaellt oder nie ein Bild kam, zeichnet der Aufrufer selbst. */
+        for (k = 0; vkd_active() && !vkd_lost() && k < 2; k++)
+            if (g_chain[k].vk && g_chain[k].hwnd == (HWND)hwnd) ok = g_chain[k].shown;
+        goto out;
+    }
     dc_setup(c->rtv, cw, ch);
     ID3D11DeviceContext_ClearRenderTargetView(g_dc, c->rtv, black);
     for (k = 0; g_have_frame && k < nviews; k++) {
@@ -918,6 +931,8 @@ int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
     if (c->vk) {
         c->rtv = NULL;
         ok = vkd_chain_present(c->vk);
+        if (ok) c->shown = 1;
+        else ok = c->shown && !vkd_lost();
         if (pd_on()) t_pres = pd_now_us() - t;
     } else {
         /* Arbeitspaket 12: Present blockiert, solange die GPU mit der

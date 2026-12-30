@@ -41,5 +41,7 @@ VkdChain *vkd_chain_create(void *hwnd);
 ID3D11RenderTargetView *vkd_chain_begin(VkdChain *c, int w, int h, int *again);
 int vkd_chain_present(VkdChain *c);
 void vkd_chain_destroy(VkdChain *c);
+int vkd_chain_dead(const VkdChain *c);     /* Fensterflaeche verloren, Kette neu anlegen */
+int vkd_lost(void);                         /* Grafikkarte weg, es kommt kein Bild mehr */
 
 #endif
