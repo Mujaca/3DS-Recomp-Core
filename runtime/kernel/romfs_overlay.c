@@ -27,11 +27,34 @@
 #include <string.h>
 #include <wchar.h>
 
-#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+/* Dateinamen des Hosts und des Images nebeneinander: unter Windows ist
+ * wchar_t schon UTF-16, sonst wird umgesetzt (Ringpuffer, bis zu vier
+ * zugleich). */
+#ifdef _WIN32
+#define U16(s, n) ((const uint16_t *)(s))
+#define WIDE(s, n) ((const wchar_t *)(s))
 #else
-#error "romfs_overlay: nur Windows-Host (FindFirstFileW)"
+static const uint16_t *U16(const wchar_t *s, int n) {
+    static uint16_t ring[4][1024];
+    static int k;
+    uint16_t *o = ring[k++ & 3];
+    int i;
+    for (i = 0; i < n && i < 1023; i++) o[i] = (uint16_t)s[i];
+    o[i] = 0;
+    return o;
+}
+static const wchar_t *WIDE(const uint16_t *s, int n) {
+    static wchar_t ring[4][1024];
+    static int k;
+    wchar_t *o = ring[k++ & 3];
+    int i;
+    for (i = 0; i < n && i < 1023; i++) o[i] = (wchar_t)s[i];
+    o[i] = 0;
+    return o;
+}
 #endif
 
 #define RFO_END 0xFFFFFFFFu
@@ -65,7 +88,7 @@ static const char *u8s(const uint16_t *s, int n) {
     static char ring[4][1024];
     static int k;
     char *o = ring[k++ & 3];
-    int m = WideCharToMultiByte(CP_UTF8, 0, (const wchar_t *)s, n, o, 1023, NULL, NULL);
+    int m = WideCharToMultiByte(CP_UTF8, 0, WIDE(s, n), n, o, 1023, NULL, NULL);
     o[m > 0 ? m : 0] = 0;
     return o;
 }
@@ -545,17 +568,17 @@ static void apply_romfs_file(int mod, wchar_t **comps, int ncomp, const wchar_t 
     int d = 0, i, fi, h;
     for (i = 0; i < ncomp - 1; i++) {
         int n = (int)wcslen(comps[i]);
-        int c = find_child_dir(d, (const uint16_t *)comps[i], n);
-        if (c < 0) c = dir_new((const uint16_t *)comps[i], n, d);
+        int c = find_child_dir(d, U16(comps[i], n), n);
+        if (c < 0) c = dir_new(U16(comps[i], n), n, d);
         d = c;
     }
     h = host_add(host);
     if (h < 0) return;
     {
         int n = (int)wcslen(comps[ncomp - 1]);
-        fi = find_child_file(d, (const uint16_t *)comps[ncomp - 1], n);
+        fi = find_child_file(d, U16(comps[ncomp - 1], n), n);
         if (fi < 0) {
-            fi = file_new((const uint16_t *)comps[ncomp - 1], n, d);
+            fi = file_new(U16(comps[ncomp - 1], n), n, d);
             printf("[mods] neu: %ls (%s)\n", host, mod_label(mod));
         } else if (g.files[fi].mod >= 0) {
             printf("[mods] Konflikt %ls: %s ersetzt %s\n", host, mod_label(mod),
@@ -587,9 +610,9 @@ static void apply_fa_file(int mod, wchar_t **comps, int ncomp, const wchar_t *ho
     size_t el = 0;
     for (i = 0; i < ncomp - 1; i++) {
         int n = (int)wcslen(comps[i]);
-        fi = find_child_file(d, (const uint16_t *)comps[i], n);
+        fi = find_child_file(d, U16(comps[i], n), n);
         if (fi >= 0) break;
-        d = find_child_dir(d, (const uint16_t *)comps[i], n);
+        d = find_child_dir(d, U16(comps[i], n), n);
         if (d < 0) break;
     }
     if (fi < 0) {
@@ -1088,7 +1111,7 @@ int rfo_init(const char *image_path, uint64_t l3_base, const char *mods_dir) {
         _snwprintf(p, 1024, L"%ls\\%ls", wmods, ml.v[i]);
         p[1023] = 0;
         m->dir = _wcsdup(p);
-        snprintf(m->name, sizeof(m->name), "%s", u8s((const uint16_t *)ml.v[i], (int)wcslen(ml.v[i])));
+        snprintf(m->name, sizeof(m->name), "%s", u8s(U16(ml.v[i], (int)wcslen(ml.v[i])), (int)wcslen(ml.v[i])));
         m->prio = 0;
         read_mod_ini(m);
     }

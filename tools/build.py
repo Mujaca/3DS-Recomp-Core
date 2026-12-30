@@ -32,9 +32,14 @@ SOURCES = [
     "modding/lua_host.c", "modding/mod_hooks.c",
     "gpu/gpu.c", "gpu/hw_d3d11.c", "gpu/hw_present.c", "gpu/hw_upscale.c", "gpu/vk_d3d.c", "gpu/imgc.c",
     "audio/audio_codec.c", "audio/dsp_hle.c", "audio/host_output.c",
-    "platform/window.c", "platform/options_menu.c", "platform/menu_paint.c", "platform/online.c",
+    "platform/window.c", "platform/window_win32.c", "platform/options_menu.c", "platform/menu_paint.c", "platform/online.c",
     "platform/logtee.c", "net/uds_net.c", "net/relay.c", "workarounds.c",
 ]
+# Statt der Windows-Teile ausserhalb von Windows (docs/LINUX.md)
+WIN_ONLY = ["platform/window_win32.c", "platform/logtee.c"]
+POSIX = ["posix/win32.c", "posix/window_sdl.c", "posix/logtee.c", "posix/sdl.c", "posix/font.c", "posix/winhttp.c"]
+# --target: zig-Ziel. glibc 2.31: laeuft ab Debian 11, Ubuntu 20.04, SteamOS 3.
+TARGETS = {"windows": None, "linux": "x86_64-linux-gnu.2.31"}
 INCLUDES = ["", "cpu", "kernel", "gpu", "audio", "platform", "modding", "net"]
 
 # Lua 5.4.7 (third_party/README.md): nur Kern + Sandbox-Bibliotheken.
@@ -64,11 +69,27 @@ def lua_sources():
 
 def zig():
     import ziglang
-    return os.path.join(os.path.dirname(ziglang.__file__), "zig.exe")
+    return os.path.join(os.path.dirname(ziglang.__file__), "zig.exe" if os.name == "nt" else "zig")
 
 
-def cflags():
+def sources(target="windows"):
+    return SOURCES if target == "windows" else [s for s in SOURCES if s not in WIN_ONLY] + POSIX
+
+
+def target_flags(target):
+    """Schalter fuer ein Ziel ausserhalb von Windows: windows.h usw. kommen aus
+    posix/include, d3d11.h und Verwandte aus zigs MinGW-Headern, aber erst nach
+    den Systemheadern."""
+    px = os.path.join(RUNTIME, "posix")
+    return ["-target", TARGETS[target], "-std=gnu11", "-I", os.path.join(px, "include"), "-I", px,
+            "-I", os.path.join(ROOT, "third_party"),
+            "-idirafter", os.path.join(os.path.dirname(zig()), "lib", "libc", "include", "any-windows-any")]
+
+
+def cflags(target="windows"):
     flags = ["-std=c11", "-O2"]
+    if target != "windows":
+        flags = target_flags(target) + ["-O2"]
     for inc in INCLUDES:
         flags += ["-I", os.path.join(RUNTIME, inc)]
     return flags
@@ -236,6 +257,8 @@ def main():
     ap.add_argument("--no-gen", action="store_true")
     ap.add_argument("--exe", help="Ausgabedatei statt <spielordner>/out/port.exe "
                     "(z. B. waehrend das Spiel laeuft)")
+    ap.add_argument("--target", choices=sorted(TARGETS), default="windows" if os.name == "nt" else "linux",
+                    help="linux: baut <spielordner>/out/port (auch von Windows aus)")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 4) - 2)))
     a = ap.parse_args()
     t0 = time.time()
@@ -243,7 +266,8 @@ def main():
     with open(os.path.join(game_dir, "game.json"), encoding="utf-8") as f:
         game = json.load(f)
     build = os.path.join(game_dir, "build")
-    gen_dir, obj_dir = os.path.join(build, "gen"), os.path.join(build, "obj")
+    gen_dir, obj_dir = os.path.join(build, "gen"), \
+        os.path.join(build, "obj" if a.target == "windows" else "obj-" + a.target)
     os.makedirs(obj_dir, exist_ok=True)
     gen_c = os.path.join(build, "gen_boot.c")
 
@@ -264,12 +288,12 @@ def main():
     theme_c = os.path.join(build, "menu_theme.c")     # Aussehen des Optionsmenues (menu.json)
     menu_theme.write(game_dir, theme_c)
 
-    flags = cflags()
+    flags = cflags(a.target)
     jobs = [(os.path.join(gen_dir, n), os.path.join(obj_dir, "gen_" + n[:-2] + ".o"), flags)
             for n in sorted(os.listdir(gen_dir)) if n.endswith(".c")]
     rt = flags + ["-include", cfg]
     jobs += [(os.path.join(RUNTIME, s), os.path.join(obj_dir, "rt_" + s.replace("/", "_")[:-2] + ".o"),
-              rt + lua_flags()) for s in SOURCES]
+              rt + lua_flags()) for s in sources(a.target)]
     jobs.append((theme_c, os.path.join(obj_dir, "rt_menu_theme.o"), rt))
     port = os.path.join(game_dir, "port")       # spielspezifischer Code (game_port.h)
     port_c = sorted(n for n in os.listdir(port) if n.endswith(".c")) if os.path.isdir(port) else []
@@ -281,8 +305,10 @@ def main():
                     Headers(RUNTIME, LUA_DIR, port))
     t2 = time.time()
     exe = (os.path.abspath(a.exe) if a.exe else
-           os.path.join(game_dir, "out", "port.exe"))
-    p = subprocess.run([zig(), "cc"] + [j[1] for j in jobs] + icon(game_dir, build) + ["-o", exe] + LIBS,
+           os.path.join(game_dir, "out", "port.exe" if a.target == "windows" else "port"))
+    link = icon(game_dir, build) + LIBS if a.target == "windows" else \
+        ["-target", TARGETS[a.target], "-lm", "-ldl", "-lpthread", "-rdynamic"]
+    p = subprocess.run([zig(), "cc"] + [j[1] for j in jobs] + ["-o", exe] + link,
                        capture_output=True, text=True)
     if p.returncode != 0:
         raise SystemExit("FEHLER beim Linken\n" + p.stderr[-3000:])

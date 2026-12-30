@@ -1,4 +1,4 @@
-/* Minimales Win32-Fenster ohne externe Abhaengigkeiten. */
+/* Spielfenster: Einstellungen, Tasten, Anordnung. Das Fenstersystem dahinter: window_host.h. */
 #ifndef WINDOW_H
 #define WINDOW_H
 
@@ -198,5 +198,10 @@ int win_mouse_touch(int *tx, int *ty, int *inside, int *down);
 int win_key_state(const char *name);
 void win_set_cursor_mode(int mode);
 void win_key_push(int vk);
+
+/* Zwischenablage (nur Text) und ein zweiter Start dieses Programms. */
+void win_clipboard_set(const char *s);
+int win_clipboard_get(char *out, size_t n);         /* 1 = Text gelesen */
+int win_start_again(void);
 
 #endif

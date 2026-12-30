@@ -21,7 +21,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__unix__) || defined(__APPLE__)
+#define FRAME_CLOCK_WAIT 1
 #include <windows.h>
 #include <mmsystem.h>
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -62,7 +63,7 @@ static inline uint64_t frame_clock_period_qpc(uint64_t freq) {
     return b - a;
 }
 
-#if defined(_WIN32)
+#if defined(FRAME_CLOCK_WAIT)
 
 /* Ein FrameClock je Thread (eigener Timer); der globale
  * timeBeginPeriod(1) wird beim ersten Start einmal gesetzt. */
@@ -184,6 +185,6 @@ static inline void frame_clock_stop(FrameClock *c) {
     c->started = 0;
 }
 
-#endif /* _WIN32 */
+#endif /* FRAME_CLOCK_WAIT */
 
 #endif /* FRAME_CLOCK_H */

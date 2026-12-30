@@ -1,6 +1,6 @@
 # 3DS Recomp Core
 
-The shared core for native Windows ports of Nintendo 3DS games built by
+The shared core for native Windows and Linux ports of Nintendo 3DS games built by
 **static recompilation** – no emulator at runtime. A game's ARM11 code is
 translated ahead of time into C (`tools/recomp`), and the runtime (`runtime/`)
 provides the 3DS kernel, system services, the PICA200 GPU (software rasterizer
@@ -39,10 +39,11 @@ tried yet; it is not a "drop in any ROM" tool.
 What the runtime offers to every port:
 
 * options menu inside the game (window, resolution, filters, volume, language,
-  key bindings), keyboard and XInput gamepads
+  key bindings), keyboard and gamepads
 * internal resolution up to 10x, anti-aliasing, texture filters including a
   small neural network that redraws text and 2D graphics
-* Direct3D 11 or Vulkan, selectable in the options menu (same picture)
+* Direct3D 11 or Vulkan on Windows, selectable in the options menu (same
+  picture); Vulkan on Linux
 * in-between frames for 60 or 120 FPS from real geometry
 * both screens in one window, separate windows, or the touch screen as a small
   inset
@@ -52,7 +53,9 @@ What the runtime offers to every port:
 
 ## Requirements
 
-* Windows 10/11 (x64), a GPU with Direct3D 11
+* Windows 10/11 (x64), a GPU with Direct3D 11, **or**
+* Linux (x64) with Vulkan 1.3 and SDL 3, see [`docs/LINUX.md`](docs/LINUX.md);
+  tested in WSL so far, not yet on a real Linux GPU
 * Python 3.10+
 * A **decrypted** dump of your own cartridge (`.3ds`, e.g. made with GodMode9
   on your own console)
@@ -80,6 +83,7 @@ A game folder contains
 ```powershell
 python tools/prepare.py --game <game folder>   # extract your dump
 python tools/build.py --game <game folder>     # recompile + compile -> out/port.exe
+python tools/build.py --game <game folder> --target linux    # -> out/port
 ```
 
 The first build takes a few minutes. `out/` and `build/` in the game folder
@@ -97,9 +101,10 @@ runtime/kernel/    SVCs, threads, IPC, 3DS services
 runtime/gpu/       PICA200 (software rasterizer, D3D11/Vulkan renderer), texture decoders
 runtime/audio/     DSP emulation (HLE), audio output
 runtime/net/       local wireless, relay connection
-runtime/platform/  Win32 window, input, options menu
+runtime/platform/  window, input, options menu
+runtime/posix/     everything Linux needs instead of Win32 (SDL3)
 runtime/modding/   mod Lua host and function hooks
-third_party/       vendored Lua 5.4 sources and Vulkan headers (MIT)
+third_party/       vendored Lua 5.4 sources, Vulkan and SDL3 headers
 tests/             recompiler, GPU, audio and runtime self-tests
 docs/              reference notes on the 3DS (German)
 ```

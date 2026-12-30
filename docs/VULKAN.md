@@ -53,10 +53,8 @@ In interner Aufloesung sind die Bilder ohne Filter ebenfalls gleich; mit
 Texturfilter und Kantenglaettung weichen einzelne Kantenpixel ab (die
 Uebersetzer runden verschieden).
 
-## Offen: Linux und Mac
+## Linux und Mac
 
-* `vk_d3d.c` benutzt noch `d3d11.h` und Win32 (Sperren, Threads, Fenster). Fuer
-  andere Systeme: eigener kleiner Header mit denselben Namen, Flaeche ueber SDL.
-* Der Rest der Plattform (Fenster, Ton, Eingabe, Seitenschutz) ebenso.
-* Mac: ARM64 (SSE in `gpu.c`), Speicherseiten von 16 KB, MoltenVK noch nicht
-  getestet.
+Unter Linux ist Vulkan der einzige Hardware-Renderer; das Fenster liefert die
+Flaeche ueber `vk_surface.h`. Alles Weitere und was fuer den Mac fehlt:
+[LINUX.md](LINUX.md).

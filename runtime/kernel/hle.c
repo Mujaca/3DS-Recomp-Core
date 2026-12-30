@@ -2196,11 +2196,7 @@ static int find_path(const uint32_t *buf, char *out, int out_size) {
 }
 
 static void ensure_savedata(void) {
-#ifdef _WIN32
     _mkdir(g_savedir);
-#else
-    mkdir(g_savedir, 0755);
-#endif
 }
 
 void hle_set_mods(int enabled, const char *dir) {

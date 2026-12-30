@@ -25,6 +25,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include "font.h"
+#endif
 
 /* IIDs lokal (kein dxguid-Link) */
 static const GUID k_iid_dxgi_device =
@@ -707,36 +710,18 @@ static void pd_report(unsigned long long held, unsigned long long pres)
     }
 }
 
-/* Statuszeilen in g_txt_rgba zeichnen (Fenster-Thread, ohne hw_lock), nur
- * wenn sich der Text geaendert hat. Systemschrift wie bisher, schwarzer
- * Schatten 1 Pixel nach rechts unten. */
-static void txt_render(const char *const *lines, int nlines)
+/* Die Zeilen nach g_txt_rgba: Weiss mit schwarzem Schatten; *w = Breite. */
+#ifdef _WIN32
+static int txt_draw(const char *const *lines, int nlines, int h, int *w)
 {
-    char key[sizeof(g_txt_key)];
-    size_t k = 0;
-    int i, x, y, w = 0, h;
+    int i, x, y;
     HDC dc;
     HBITMAP bm;
     HGDIOBJ old_bm, old_font;
     BITMAPINFO bi;
     uint32_t *px = NULL;
-    for (i = 0; i < nlines; i++) {
-        const char *l = lines[i] ? lines[i] : "";
-        size_t n = strlen(l);
-        if (k + n + 2 >= sizeof(key)) break;
-        memcpy(key + k, l, n);
-        k += n;
-        key[k++] = '\n';
-    }
-    key[k] = 0;
-    if (g_txt_rgba == NULL || strcmp(key, g_txt_key) == 0) return;
-    g_txt_w = 0;                /* bis zum Erfolg ausgeblendet; Schluessel erst
-                                   danach setzen, damit ein GDI-Fehler erneut
-                                   versucht wird */
-    h = nlines * 16 + 1;
-    if (h > TXT_H) h = TXT_H;
     dc = CreateCompatibleDC(NULL);
-    if (dc == NULL) return;
+    if (dc == NULL) return 0;
     memset(&bi, 0, sizeof(bi));
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
     bi.bmiHeader.biWidth = TXT_W;
@@ -748,7 +733,7 @@ static void txt_render(const char *const *lines, int nlines)
     if (bm == NULL || px == NULL) {
         if (bm) DeleteObject(bm);
         DeleteDC(dc);
-        return;
+        return 0;
     }
     old_bm = SelectObject(dc, bm);
     old_font = SelectObject(dc, GetStockObject(SYSTEM_FONT));
@@ -763,8 +748,8 @@ static void txt_render(const char *const *lines, int nlines)
         SIZE sz;
         if (!lines[i]) continue;
         TextOutA(dc, 0, i * 16, lines[i], (int)strlen(lines[i]));
-        if (GetTextExtentPoint32A(dc, lines[i], (int)strlen(lines[i]), &sz) && sz.cx + 1 > w)
-            w = sz.cx + 1;
+        if (GetTextExtentPoint32A(dc, lines[i], (int)strlen(lines[i]), &sz) && sz.cx + 1 > *w)
+            *w = sz.cx + 1;
     }
     GdiFlush();
     for (y = 0; y < h; y++)
@@ -781,6 +766,61 @@ static void txt_render(const char *const *lines, int nlines)
     SelectObject(dc, old_bm);
     DeleteObject(bm);
     DeleteDC(dc);
+    return 1;
+}
+#else
+static int txt_draw(const char *const *lines, int nlines, int h, int *w)
+{
+    static Font *font;
+    static int tried;
+    uint8_t *cov = (uint8_t *)calloc(TXT_W, TXT_H);
+    int i, x, y;
+    if (!tried) { tried = 1; font = font_open("DejaVu Sans", 1); }
+    if (!font || !cov) { free(cov); return 0; }
+    for (i = 0; i < nlines; i++) {
+        wchar_t t[256];
+        int e;
+        if (!lines[i] || MultiByteToWideChar(CP_UTF8, 0, lines[i], -1, t, 256) <= 0) continue;
+        font_draw(font, 13.0f, t, 0.0f, (float)(i * 16), cov, TXT_W, TXT_H);
+        e = (int)font_width(font, 13.0f, t) + 2;
+        if (e > *w) *w = e;
+    }
+    for (y = 0; y < h; y++)
+        for (x = 0; x < TXT_W; x++) {
+            unsigned char *d = g_txt_rgba + ((size_t)y * TXT_W + (size_t)x) * 4;
+            int v = cov[y * TXT_W + x] >= 110, sh = x > 0 && y > 0 && cov[(y - 1) * TXT_W + x - 1] >= 110;
+            d[0] = d[1] = d[2] = v ? 255 : 0;
+            d[3] = v || sh ? 255 : 0;
+        }
+    free(cov);
+    return 1;
+}
+#endif
+
+/* Statuszeilen in g_txt_rgba zeichnen (Fenster-Thread, ohne hw_lock), nur
+ * wenn sich der Text geaendert hat. Systemschrift wie bisher, schwarzer
+ * Schatten 1 Pixel nach rechts unten. */
+static void txt_render(const char *const *lines, int nlines)
+{
+    char key[sizeof(g_txt_key)];
+    size_t k = 0;
+    int i, w = 0, h;
+    for (i = 0; i < nlines; i++) {
+        const char *l = lines[i] ? lines[i] : "";
+        size_t n = strlen(l);
+        if (k + n + 2 >= sizeof(key)) break;
+        memcpy(key + k, l, n);
+        k += n;
+        key[k++] = '\n';
+    }
+    key[k] = 0;
+    if (g_txt_rgba == NULL || strcmp(key, g_txt_key) == 0) return;
+    g_txt_w = 0;                /* bis zum Erfolg ausgeblendet; Schluessel erst
+                                   danach setzen, damit ein GDI-Fehler erneut
+                                   versucht wird */
+    h = nlines * 16 + 1;
+    if (h > TXT_H) h = TXT_H;
+    if (!txt_draw(lines, nlines, h, &w)) return;
     g_txt_w = w > TXT_W ? TXT_W : w;
     g_txt_h = h;
     g_txt_dirty = 1;

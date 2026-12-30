@@ -244,6 +244,11 @@ int main(int argc, char **argv) {
         uint32_t v;
         for (uint32_t i = 0; i < 3000; i++) {
             uds_send(a, 3, 1, &i, 4);
+#ifndef _WIN32
+            /* Linux begrenzt den Empfangspuffer (net.core.rmem_max) auf
+               wenige hundert Pakete; so dicht sendet kein Spiel. */
+            if ((i & 63u) == 63u) Sleep(1);
+#endif
             while (pull(b, (char *)&v, &src) == 4) { order &= v == (uint32_t)got; got++; }
         }
         for (int t = 0; t < 200 && got < 3000; t++) {

@@ -819,7 +819,9 @@ static uint32_t scene_z(ArmCpu *c) {
     return (uint32_t)((unsigned char *)q - (c->mem + LIST));
 }
 
+#ifndef SCENE_S_TRIS
 #define SCENE_S_TRIS 56
+#endif
 static uint32_t scene_s(ArmCpu *c) {
     static Vtx v[SCENE_S_TRIS * 3];
     static const float quad[4][2] = {{-0.8f, -0.8f}, {0.2f, -0.8f},

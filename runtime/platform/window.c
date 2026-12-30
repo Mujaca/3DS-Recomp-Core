@@ -1,4 +1,4 @@
-#include "window.h"
+#include "window_host.h"
 
 #include <windows.h>
 #include <ctype.h>
@@ -15,7 +15,7 @@ static int g_status_lines = 0;
 static int g_keys[256];
 static wchar_t g_text[256];             /* WM_CHAR, nur Fenster-Thread */
 static unsigned g_text_in, g_text_out;
-/* Tastatur-/Mauszustand fuer HID. Der WndProc-Hostthread schreibt, der
+/* Tastatur-/Mauszustand fuer HID. Der Fenster-Thread schreibt, der
  * Port-Hauptthread liest; SRWLOCK schuetzt die Momentaufnahme. */
 static SRWLOCK g_in_srw = SRWLOCK_INIT;
 static int g_key_down[256];
@@ -160,9 +160,11 @@ static void write_default_config(const char *path) {
           "fullscreen = 0\n"
           "# Interne Aufloesung des Hardware-Renderers (1..10, auch --scale N).\n"
           "scale = 1\n"
+#ifdef _WIN32
           "# Grafikausgabe: d3d11 oder vulkan (gilt ab dem naechsten Start,\n"
           "# auch --renderer). Beide zeichnen dasselbe Bild.\n"
           "renderer = d3d11\n"
+#endif
           "# Texturfilter fuer die Anzeige in interner Aufloesung (ab scale = 2):\n"
           "# none, linear, xbrz, sharp oder net (auch --texture-filter). net zeichnet\n"
           "# Schrift und Bilder einmal vierfach neu. Nur die Anzeige,\n"
@@ -485,86 +487,6 @@ int win_config_set(const char *section, const char *key, const char *value) {
     return ok;
 }
 
-/* ---- XInput (optional, per LoadLibrary; kein harter Link) ---- */
-typedef struct {
-    WORD wButtons;
-    BYTE bLeftTrigger;
-    BYTE bRightTrigger;
-    SHORT sThumbLX;
-    SHORT sThumbLY;
-    SHORT sThumbRX;
-    SHORT sThumbRY;
-} XInGamepad;
-
-typedef struct {
-    DWORD dwPacketNumber;
-    XInGamepad Gamepad;
-} XInState;
-
-typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XInState *);
-
-static XInputGetStateFn g_xinput_get = NULL;
-static int g_xinput_tried = 0;
-
-static void xinput_init(void) {
-    static const char *dlls[] = {"xinput1_4.dll", "xinput1_3.dll",
-                                 "xinput9_1_0.dll"};
-    size_t i;
-    if (g_xinput_tried) return;
-    g_xinput_tried = 1;
-    for (i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++) {
-        HMODULE h = LoadLibraryA(dlls[i]);
-        if (h != NULL) {
-            g_xinput_get = (XInputGetStateFn)(void *)GetProcAddress(
-                h, "XInputGetState");
-            if (g_xinput_get != NULL) return;
-        }
-    }
-}
-
-/* Fuellt out mit dem Gamepad-Zustand; Rueckgabe 1 = verbunden. Tasten werden
- * ODER-verknuepft, der linke Stick ersetzt das Tastatur-Circle-Pad, sobald er
- * die XInput-Deadzone (7849) verlaesst. */
-static int xinput_poll(WinInput *out) {
-    int idx;
-    if (!g_xinput_enabled || g_xinput_get == NULL) return 0;
-    for (idx = 0; idx < 4; idx++) {
-        XInState st;
-        memset(&st, 0, sizeof(st));
-        if (g_xinput_get((DWORD)idx, &st) == 0) {
-            WORD b = st.Gamepad.wButtons;
-            if (b & 0x1000) out->a = 1;
-            if (b & 0x2000) out->b = 1;
-            if (b & 0x4000) out->x = 1;
-            if (b & 0x8000) out->y = 1;
-            if (b & 0x0100) out->l = 1;
-            if (b & 0x0200) out->r = 1;
-            if (b & 0x0010) out->start = 1;
-            if (b & 0x0020) out->select = 1;
-            if (b & 0x0001) out->up = 1;
-            if (b & 0x0002) out->down = 1;
-            if (b & 0x0004) out->left = 1;
-            if (b & 0x0008) out->right = 1;
-            if (b & 0x0080) out->menu = 1;
-            if (b & 0x0040) out->touch_view = 1;
-            {
-                long lx = st.Gamepad.sThumbLX;
-                long ly = st.Gamepad.sThumbLY;
-                if (lx * lx + ly * ly > 7849L * 7849L) {
-                    if (lx > 32767) lx = 32767;
-                    if (lx < -32767) lx = -32767;
-                    if (ly > 32767) ly = 32767;
-                    if (ly < -32767) ly = -32767;
-                    out->circle_x = (int16_t)lround((double)lx * 0x9A / 32767.0);
-                    out->circle_y = (int16_t)lround((double)ly * 0x9A / 32767.0);
-                }
-            }
-            return 1;
-        }
-    }
-    return 0;
-}
-
 /* ---- Fenster ----
  * Ein "Pane" ist ein Fenster, das einen Ausschnitt des Kanvas zeigt.
  * Standard: ein Fenster mit dem ganzen Kanvas (beide Screens untereinander).
@@ -574,17 +496,12 @@ static int xinput_poll(WinInput *out) {
  * sich; Tastatur/Gamepad wirken, solange eines der Fenster vorne ist. Die
  * Fensterschicht aendert nur die Anzeige, nie den Gastzustand. */
 typedef struct {
-    HWND hwnd;
+    void *hwnd;
     WinView view[WIN_MAX_VIEWS];      /* gezeigte Ausschnitte des Kanvas, letzter oben */
     double lx[WIN_MAX_VIEWS], ly[WIN_MAX_VIEWS], ls[WIN_MAX_VIEWS]; /* Lage und Massstab im Layout (vw x vh) */
     int nviews;
     double vw, vh;                    /* Groesse des Layouts in Kanvaspixeln */
-    HDC back_dc;                      /* Doppelpufferung, siehe draw() */
-    HBITMAP back_bmp, back_old;
-    int back_w, back_h;
     int fullscreen;
-    LONG windowed_style;
-    RECT windowed_rect;
 } WinPane;
 
 static WinPane g_pane[2];
@@ -597,7 +514,7 @@ void win_set_split(int on) {
     g_layout_cli = on != 0;
 }
 
-static WinPane *pane_of(HWND hwnd) {
+static WinPane *pane_of(void *hwnd) {
     int i;
     for (i = 0; i < g_npanes; i++)
         if (g_pane[i].hwnd == hwnd) return &g_pane[i];
@@ -624,13 +541,12 @@ static WinView *pane_add_view(WinPane *p, int x, int y, int w, int h, double lx,
 }
 
 static void update_viewport(WinPane *p) {
-    RECT rc;
     WinViewport all;
-    int i;
+    int i, cw, ch;
     if (p == NULL || p->hwnd == NULL || p->nviews == 0) return;
-    GetClientRect(p->hwnd, &rc);
+    host_client_size(p->hwnd, &cw, &ch);
     /* Hundertstel, damit auch krumme Layoutgroessen genau passen. */
-    all = win_fit_viewport((int)rc.right, (int)rc.bottom, (int)(p->vw * 100 + 0.5),
+    all = win_fit_viewport(cw, ch, (int)(p->vw * 100 + 0.5),
                            (int)(p->vh * 100 + 0.5));
     all.scale *= 100;
     for (i = 0; i < p->nviews; i++) {
@@ -662,77 +578,13 @@ static void pane_resize(WinPane *p, double s);
 static int g_refit;    /* Anordnung im Vollbild gewechselt: Fenster danach neu bemessen */
 
 static void toggle_fullscreen(WinPane *p) {
-    HWND hwnd = p->hwnd;
+    if (!host_fullscreen(p->hwnd, !p->fullscreen)) return;
+    p->fullscreen = !p->fullscreen;
     if (!p->fullscreen) {
-        MONITORINFO mi;
-        HMONITOR mon;
-        p->windowed_style = GetWindowLongA(hwnd, GWL_STYLE);
-        GetWindowRect(hwnd, &p->windowed_rect);
-        mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-        memset(&mi, 0, sizeof(mi));
-        mi.cbSize = sizeof(mi);
-        if (mon == NULL || !GetMonitorInfoA(mon, &mi)) return;
-        SetWindowLongA(hwnd, GWL_STYLE,
-                       (p->windowed_style & ~(WS_CAPTION | WS_THICKFRAME |
-                                              WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
-                                              WS_SYSMENU)) |
-                           WS_POPUP | WS_VISIBLE);
-        SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
-                     mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top,
-                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        p->fullscreen = 1;
-    } else {
-        SetWindowLongA(hwnd, GWL_STYLE, p->windowed_style);
-        SetWindowPos(hwnd, HWND_TOP, p->windowed_rect.left,
-                     p->windowed_rect.top,
-                     p->windowed_rect.right - p->windowed_rect.left,
-                     p->windowed_rect.bottom - p->windowed_rect.top,
-                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        p->fullscreen = 0;
         if (g_refit) pane_resize(p, g_wscale);
         g_refit = 0;
     }
     update_viewport(p);
-}
-
-/* Hintergrundpuffer (Doppelpufferung). Frueher wurde direkt ins Fenster
- * gezeichnet: erst der ganze Client-Bereich schwarz (FillRect), dann das Bild
- * (StretchDIBits), dann der Statustext - 60-mal pro Sekunde. Der kurz
- * sichtbare schwarze/teilgezeichnete Zwischenstand war das Flackern im
- * Fenster (M13); Screenshots zeigten es nicht, weil sie den Bildpuffer vor
- * der Fensterausgabe lesen. Jetzt wird alles in einen Speicher-DC gezeichnet
- * und mit einem einzigen BitBlt uebertragen. */
-static HDC back_buffer(WinPane *p, HDC dc, int w, int h) {
-    if (w <= 0 || h <= 0) return NULL;
-    if (p->back_dc && p->back_w == w && p->back_h == h) return p->back_dc;
-    if (p->back_dc) {
-        SelectObject(p->back_dc, p->back_old);
-        DeleteObject(p->back_bmp);
-        DeleteDC(p->back_dc);
-        p->back_dc = NULL;
-    }
-    p->back_dc = CreateCompatibleDC(dc);
-    if (!p->back_dc) return NULL;
-    p->back_bmp = CreateCompatibleBitmap(dc, w, h);
-    if (!p->back_bmp) {
-        DeleteDC(p->back_dc);
-        p->back_dc = NULL;
-        return NULL;
-    }
-    p->back_old = (HBITMAP)SelectObject(p->back_dc, p->back_bmp);
-    p->back_w = w;
-    p->back_h = h;
-    return p->back_dc;
-}
-
-static void back_buffer_free(WinPane *p) {
-    if (p->back_dc) {
-        SelectObject(p->back_dc, p->back_old);
-        DeleteObject(p->back_bmp);
-        DeleteDC(p->back_dc);
-        p->back_dc = NULL;
-    }
 }
 
 static int overlay_lines(const void *pane, const char *out[10]) {
@@ -746,104 +598,26 @@ static int overlay_lines(const void *pane, const char *out[10]) {
     return n;
 }
 
-static void draw_into(WinPane *p, HDC dc, const RECT *rc) {
-    FillRect(dc, rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
-    for (int k = 0; g_dib && k < p->nviews; k++) {
-        const WinView *v = &p->view[k];
-        BITMAPINFO bi;
-        memset(&bi, 0, sizeof(bi));
-        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = g_w;           /* Zeilenlaenge des ganzen Kanvas */
-        bi.bmiHeader.biHeight = -v->src_h;    /* top-down, ab Zeile src_y */
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-        /* Verkleinern: HALFTONE mittelt (sonst fehlen ganze Zeilen, Text
-           zerfaellt); Vergroessern: naechster Nachbar (scharf, billig). */
-        if (v->vp.scale < 1.0) {
-            SetStretchBltMode(dc, HALFTONE);
-            SetBrushOrgEx(dc, 0, 0, NULL);
-        } else {
-            SetStretchBltMode(dc, COLORONCOLOR);
-        }
-        /* Quelle ab Zeile src_y als eigenes top-down-Bitmap (Hoehe src_h):
-           vermeidet die Y-Ursprungs-Mehrdeutigkeit von StretchDIBits bei
-           top-down-DIBs. */
-        {
-            HDC to = dc, tmp = NULL;
-            HBITMAP bm = NULL;
-            HGDIOBJ old = NULL;
-            int x = v->vp.x, y = v->vp.y, w = v->vp.width, h = v->vp.height;
-            if (v->alpha < 1.0f && (tmp = CreateCompatibleDC(dc)) != NULL) {
-                if ((bm = CreateCompatibleBitmap(dc, w, h)) != NULL) {
-                    old = SelectObject(tmp, bm);
-                    SetStretchBltMode(tmp, GetStretchBltMode(dc));
-                    to = tmp;
-                    x = y = 0;
-                }
-            }
-            StretchDIBits(to, x, y, w, h, v->src_x, 0, v->src_w, v->src_h,
-                          g_dib + (size_t)v->src_y * g_w * 4, &bi, DIB_RGB_COLORS, SRCCOPY);
-            if (to == tmp && tmp != NULL) {
-                BLENDFUNCTION bf = {AC_SRC_OVER, 0, 0, 0};
-                bf.SourceConstantAlpha = (BYTE)(v->alpha * 255.0f + 0.5f);
-                GdiAlphaBlend(dc, v->vp.x, v->vp.y, w, h, tmp, 0, 0, w, h, bf);
-                SelectObject(tmp, old);
-            }
-            if (bm != NULL) DeleteObject(bm);
-            if (tmp != NULL) DeleteDC(tmp);
-        }
-        if (v->frame) {
-            RECT fr = {v->vp.x - 1, v->vp.y - 1, v->vp.x + v->vp.width + 1,
-                       v->vp.y + v->vp.height + 1};
-            FrameRect(dc, &fr, (HBRUSH)GetStockObject(BLACK_BRUSH));
-        }
-    }
-    {
-        const char *lines[10];
-        int n = overlay_lines(p, lines);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(0, 0, 0));          /* Schatten */
-        for (int i = 0; i < n; i++)
-            TextOutA(dc, 9, 9 + i * 16, lines[i], (int)strlen(lines[i]));
-        SetTextColor(dc, RGB(255, 255, 255));
-        for (int i = 0; i < n; i++)
-            TextOutA(dc, 8, 8 + i * 16, lines[i], (int)strlen(lines[i]));
-    }
-}
-
-static void draw(WinPane *p, HDC dc) {
-    RECT rc;
-    HDC bdc;
-    GetClientRect(p->hwnd, &rc);
+static void draw(WinPane *p) {
+    const char *lines[10];
+    int nlines = overlay_lines(p, lines);
     if (g_present_fn != NULL) {
         WinPresentInfo info;
-        const char *lines[10];
-        int nlines = overlay_lines(p, lines);
         memset(&info, 0, sizeof(info));
         info.hwnd = p->hwnd;
         info.pane = (int)(p - g_pane);
-        info.client_w = rc.right - rc.left;
-        info.client_h = rc.bottom - rc.top;
+        host_client_size(p->hwnd, &info.client_w, &info.client_h);
         info.views = p->view;
         info.nviews = p->nviews;
         info.status = lines;
         info.nstatus = nlines;
         if (g_present_fn(&info)) return;
     }
-    bdc = back_buffer(p, dc, rc.right - rc.left, rc.bottom - rc.top);
-    if (!bdc) {           /* Fallback: direkt (z. B. minimiert) */
-        draw_into(p, dc, &rc);
-        return;
-    }
-    draw_into(p, bdc, &rc);
-    BitBlt(dc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, bdc, 0, 0, SRCCOPY);
+    host_draw(p->hwnd, g_dib, g_w, p->view, p->nviews, lines, nlines);
 }
 
 /* Fensterpixel -> Kanvaspixel (fuer Touch), ueber den Ausschnitt des Panes. */
-static void mouse_to_canvas(WinPane *p, LPARAM lp) {
-    int mx = (int)(short)LOWORD(lp);
-    int my = (int)(short)HIWORD(lp);
+static void mouse_to_canvas(WinPane *p, int mx, int my) {
     const WinView *v = p != NULL ? view_at(p, mx, my) : NULL;
     if (v == NULL || v->vp.scale <= 0) return;
     g_mouse_x = v->src_x + (int)floor((mx - v->vp.x) / v->vp.scale);
@@ -856,11 +630,7 @@ static void mouse_to_canvas(WinPane *p, LPARAM lp) {
 static volatile LONG g_cursor_mode = 0;
 static LONG g_cursor_applied = 0;
 
-static void apply_cursor(void) {
-    LONG m = g_cursor_mode;
-    if (m == 1) SetCursor(NULL);
-    else SetCursor(LoadCursorA(NULL, (LPCSTR)(m == 2 ? IDC_CROSS : IDC_ARROW)));
-}
+int win_cursor_mode(void) { return (int)g_cursor_mode; }
 
 void win_set_cursor_mode(int mode) {
     InterlockedExchange(&g_cursor_mode, (LONG)(mode >= 0 && mode <= 2 ? mode : 0));
@@ -869,22 +639,13 @@ void win_set_cursor_mode(int mode) {
 /* Zeiger ueber dem Clientbereich eines Spielfensters? Liefert das Pane und
  * die Kanvasposition. */
 static WinPane *cursor_pane(int *cx, int *cy) {
-    POINT pt;
-    HWND h;
-    WinPane *p;
-    const WinView *v;
-    RECT rc;
-    if (!GetCursorPos(&pt)) return NULL;
-    h = WindowFromPoint(pt);
-    p = pane_of(h);
-    if (p == NULL) return NULL;
-    ScreenToClient(h, &pt);
-    GetClientRect(h, &rc);
-    if (pt.x < rc.left || pt.y < rc.top || pt.x >= rc.right || pt.y >= rc.bottom) return NULL;
-    v = view_at(p, (int)pt.x, (int)pt.y);
+    int x, y;
+    void *h = host_pointer(&x, &y);
+    WinPane *p = h != NULL ? pane_of(h) : NULL;
+    const WinView *v = p != NULL ? view_at(p, x, y) : NULL;
     if (v == NULL || v->vp.scale <= 0) return NULL;
-    *cx = v->src_x + (int)floor((pt.x - v->vp.x) / v->vp.scale);
-    *cy = v->src_y + (int)floor((pt.y - v->vp.y) / v->vp.scale);
+    *cx = v->src_x + (int)floor((x - v->vp.x) / v->vp.scale);
+    *cy = v->src_y + (int)floor((y - v->vp.y) / v->vp.scale);
     return p;
 }
 
@@ -906,91 +667,49 @@ int win_mouse_touch(int *tx, int *ty, int *inside, int *down) {
     return 1;
 }
 
-static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+int win_is_pane(void *hwnd) { return pane_of(hwnd) != NULL; }
+
+void win_on_size(void *hwnd) { update_viewport(pane_of(hwnd)); }
+
+void win_on_paint(void *hwnd) {
     WinPane *p = pane_of(hwnd);
-    switch (msg) {
-        case WM_DESTROY:
-            /* Beim Wechsel der Anordnung faellt ein Fenster weg, das kein
-               Pane mehr ist: das beendet das Spiel nicht. */
-            if (p != NULL) PostQuitMessage(0);
-            return 0;
-        case WM_SIZE:
-            update_viewport(p);
-            return 0;
-        case WM_CHAR:
-            if (g_text_in - g_text_out < 256) g_text[g_text_in++ % 256] = (wchar_t)wp;
-            return 0;
-        case WM_KEYDOWN:
-        case WM_SYSKEYDOWN:
-            if (wp == VK_F11) {
-                if (p != NULL && !(lp & (1l << 30))) {
-                    toggle_fullscreen(p);
-                    win_config_set("display", "fullscreen", win_fullscreen() ? "1" : "0");
-                }
-                return 0;
-            }
-            if (wp < 256) {
-                AcquireSRWLockExclusive(&g_in_srw);
-                g_key_down[wp] = 1;
-                ReleaseSRWLockExclusive(&g_in_srw);
-                g_keys[wp] = 1;
-            }
-            return 0;
-        case WM_KEYUP:
-        case WM_SYSKEYUP:
-            if (wp < 256) {
-                AcquireSRWLockExclusive(&g_in_srw);
-                g_key_down[wp] = 0;
-                ReleaseSRWLockExclusive(&g_in_srw);
-            }
-            return 0;
-        case WM_KILLFOCUS:
-            /* Fokuswechsel zwischen den eigenen Fenstern behaelt die Tasten. */
-            if (pane_of((HWND)wp) == NULL) {
-                AcquireSRWLockExclusive(&g_in_srw);
-                memset(g_key_down, 0, sizeof(g_key_down));
-                g_mouse_down = 0;
-                ReleaseSRWLockExclusive(&g_in_srw);
-            }
-            return 0;
-        case WM_MOUSEMOVE:
-            AcquireSRWLockExclusive(&g_in_srw);
-            mouse_to_canvas(p, lp);
-            ReleaseSRWLockExclusive(&g_in_srw);
-            return 0;
-        case WM_LBUTTONDOWN:
-            AcquireSRWLockExclusive(&g_in_srw);
-            mouse_to_canvas(p, lp);
-            g_mouse_down = 1;
-            ReleaseSRWLockExclusive(&g_in_srw);
-            SetCapture(hwnd);
-            return 0;
-        case WM_LBUTTONUP:
-            AcquireSRWLockExclusive(&g_in_srw);
-            g_mouse_down = 0;
-            ReleaseSRWLockExclusive(&g_in_srw);
-            ReleaseCapture();
-            return 0;
-        case WM_SETCURSOR:
-            /* Lua-Mods (host.set_cursor): nur ueber dem Clientbereich der
-             * Spielfenster; Rahmen/Titel behalten den Systemzeiger. */
-            if (p != NULL && LOWORD(lp) == HTCLIENT && g_cursor_mode != 0) {
-                apply_cursor();
-                return TRUE;
-            }
-            return DefWindowProcA(hwnd, msg, wp, lp);
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC dc = BeginPaint(hwnd, &ps);
-            if (p != NULL) draw(p, dc);
-            EndPaint(hwnd, &ps);
-            return 0;
+    if (p != NULL) draw(p);
+}
+
+void win_on_char(int c) {
+    if (g_text_in - g_text_out < 256) g_text[g_text_in++ % 256] = (wchar_t)c;
+}
+
+void win_on_key(void *hwnd, int vk, int down, int repeat) {
+    if (vk == VK_F11) {
+        WinPane *p = pane_of(hwnd);
+        if (down && p != NULL && !repeat) {
+            toggle_fullscreen(p);
+            win_config_set("display", "fullscreen", win_fullscreen() ? "1" : "0");
         }
-        default:
-            return DefWindowProcA(hwnd, msg, wp, lp);
+        return;
     }
+    if (vk <= 0 || vk > 255) return;
+    AcquireSRWLockExclusive(&g_in_srw);
+    g_key_down[vk] = down != 0;
+    ReleaseSRWLockExclusive(&g_in_srw);
+    if (down) g_keys[vk] = 1;
+}
+
+void win_on_mouse(void *hwnd, int x, int y, int button) {
+    AcquireSRWLockExclusive(&g_in_srw);
+    if (button != 0) mouse_to_canvas(pane_of(hwnd), x, y);
+    if (button >= 0) g_mouse_down = button;
+    ReleaseSRWLockExclusive(&g_in_srw);
+}
+
+/* Fokuswechsel zwischen den eigenen Fenstern behaelt die Tasten. */
+void win_on_blur(void *next) {
+    if (next != NULL && pane_of(next) != NULL) return;
+    AcquireSRWLockExclusive(&g_in_srw);
+    memset(g_key_down, 0, sizeof(g_key_down));
+    g_mouse_down = 0;
+    ReleaseSRWLockExclusive(&g_in_srw);
 }
 
 /* Testlaeufe (--deterministic): Fenster zeigen, ohne es zu aktivieren, damit
@@ -998,23 +717,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static int g_no_activate = 0;
 void win_set_no_activate(int on) {
     g_no_activate = on != 0;
-}
-
-/* Fenster mit Clientgroesse cw x ch; x/y = CW_USEDEFAULT oder Bildschirmpos. */
-static HWND create_pane_window(const char *title, int x, int y, int cw, int ch) {
-    RECT rc;
-    HWND h;
-    rc.left = 0;
-    rc.top = 0;
-    rc.right = cw;
-    rc.bottom = ch;
-    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    h = CreateWindowA("CtrPortWindow", title,
-                      WS_OVERLAPPEDWINDOW | (g_no_activate ? 0 : WS_VISIBLE),
-                      x, y, rc.right - rc.left, rc.bottom - rc.top,
-                      NULL, NULL, GetModuleHandleA(NULL), NULL);
-    if (h != NULL && g_no_activate) ShowWindow(h, SW_SHOWNOACTIVATE);
-    return h;
 }
 
 /* Layout der Panes aufbauen (g_npanes, Ausschnitte); Fenster bleiben. */
@@ -1083,55 +785,39 @@ static void setup_views(void) {
     }
 }
 
-static void pane_monitor(const WinPane *p, RECT *work) {
-    MONITORINFO mi;
-    memset(&mi, 0, sizeof(mi));
-    mi.cbSize = sizeof(mi);
-    SetRect(work, 0, 0, 1280, 720);
-    if (GetMonitorInfoA(MonitorFromWindow(p->hwnd, MONITOR_DEFAULTTOPRIMARY), &mi))
-        *work = mi.rcWork;
-}
-
 /* Clientgroesse beim Massstab s samt Rahmen: passt sie auf den Monitor? */
-static int pane_fits(const WinPane *p, double s, int *cw, int *ch, int *ww, int *wh) {
-    RECT work, rc = {0, 0, 0, 0};
-    *cw = (int)(p->vw * s + 0.5);
-    *ch = (int)(p->vh * s + 0.5);
-    rc.right = *cw;
-    rc.bottom = *ch;
-    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    *ww = rc.right - rc.left;
-    *wh = rc.bottom - rc.top;
-    pane_monitor(p, &work);
+static int pane_fits(const WinPane *p, double s, int *ww, int *wh) {
+    HostRect work;
+    host_outer_size(p->hwnd, (int)(p->vw * s + 0.5), (int)(p->vh * s + 0.5), ww, wh);
+    host_work_area(p->hwnd, &work);
     return *ww <= work.right - work.left && *wh <= work.bottom - work.top;
 }
 
 /* Fenster auf Massstab s stellen, Mitte behalten, ganz auf dem Monitor. */
 static void pane_resize(WinPane *p, double s) {
-    RECT wr, work;
-    int cw, ch, ww, wh, x, y;
+    HostRect wr, work;
+    int ww, wh, x, y;
     if (p->fullscreen || p->hwnd == NULL) return;
-    while (!pane_fits(p, s, &cw, &ch, &ww, &wh) && s > 0.5) s -= 0.05;
-    if (IsZoomed(p->hwnd)) ShowWindow(p->hwnd, SW_SHOWNOACTIVATE);
-    GetWindowRect(p->hwnd, &wr);
-    pane_monitor(p, &work);
+    while (!pane_fits(p, s, &ww, &wh) && s > 0.5) s -= 0.05;
+    host_restore(p->hwnd);
+    host_outer_rect(p->hwnd, &wr);
+    host_work_area(p->hwnd, &work);
     x = wr.left + ((wr.right - wr.left) - ww) / 2;
     y = wr.top + ((wr.bottom - wr.top) - wh) / 2;
     if (x + ww > work.right) x = work.right - ww;
     if (y + wh > work.bottom) y = work.bottom - wh;
     if (x < work.left) x = work.left;
     if (y < work.top) y = work.top;
-    SetWindowPos(p->hwnd, NULL, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+    host_move(p->hwnd, x, y, ww, wh);
     update_viewport(p);
 }
 
 static void pane_destroy(WinPane *p) {
-    HWND h = p->hwnd;
-    back_buffer_free(p);
+    void *h = p->hwnd;
     if (h == NULL) return;
     if (g_detach_fn) g_detach_fn(h);
     memset(p, 0, sizeof(*p));
-    DestroyWindow(h);
+    host_destroy(h);
     /* Das Loslassen einer noch gedrueckten Taste ginge mit dem Fenster
        verloren, sie bliebe sonst fuer immer unten. */
     AcquireSRWLockExclusive(&g_in_srw);
@@ -1142,11 +828,11 @@ static void pane_destroy(WinPane *p) {
 
 /* Zweites Fenster (Touchscreen) unter dem ersten anlegen. */
 static int open_second(void) {
-    RECT wr;
+    HostRect wr;
     WinPane *b = &g_pane[1];
-    GetWindowRect(g_pane[0].hwnd, &wr);
-    b->hwnd = create_pane_window(g_title, wr.left, wr.bottom, (int)(b->vw * g_wscale),
-                                 (int)(b->vh * g_wscale));
+    host_outer_rect(g_pane[0].hwnd, &wr);
+    b->hwnd = host_create(g_title, 1, wr.left, wr.bottom, (int)(b->vw * g_wscale),
+                          (int)(b->vh * g_wscale), g_no_activate);
     if (b->hwnd == NULL) return 0;
     pane_resize(b, g_wscale);
     return 1;
@@ -1228,7 +914,7 @@ void win_set_layout(int layout) {
         } else {
             win_set_title(g_title);
         }
-        if (!g_no_activate) SetForegroundWindow(g_pane[0].hwnd);
+        if (!g_no_activate) host_raise(g_pane[0].hwnd);
     }
 }
 
@@ -1239,21 +925,20 @@ void win_set_fullscreen(int on) {
 }
 
 void win_client_size(int *w, int *h) {
-    RECT rc = {0, 0, 0, 0};
-    if (g_npanes > 0) GetClientRect(g_pane[0].hwnd, &rc);
-    *w = rc.right;
-    *h = rc.bottom;
+    *w = *h = 0;
+    if (g_npanes > 0) host_client_size(g_pane[0].hwnd, w, h);
 }
 
 void win_size_step(int dir) {
     static const double steps[] = {1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4, 5, 6, 8};
     const int n = (int)(sizeof(steps) / sizeof(steps[0]));
-    int cw, ch, ww, wh, w, h, i, pick = -1;
+    int cw, ww, wh, w, h, i, pick = -1;
     char v[32];
     if (g_npanes == 0 || g_pane[0].fullscreen) return;
     win_client_size(&w, &h);
     for (i = 0; i < n; i++) {
-        if (!pane_fits(&g_pane[0], steps[i], &cw, &ch, &ww, &wh)) break;
+        if (!pane_fits(&g_pane[0], steps[i], &ww, &wh)) break;
+        cw = (int)(g_pane[0].vw * steps[i] + 0.5);
         if (dir > 0 && cw > w + 1) { pick = i; break; }
         if (dir < 0 && cw < w - 1) pick = i;
     }
@@ -1268,29 +953,13 @@ void win_size_step(int dir) {
 }
 
 int win_open(int width, int height, const char *title) {
-    WNDCLASSEXA wc;
     g_w = width;
     g_h = height;
     load_config();
-    xinput_init();
     if (g_layout_cli >= 0) g_layout = g_layout_cli ? WIN_LAYOUT_SPLIT : WIN_LAYOUT_STACKED;
     snprintf(g_title, sizeof(g_title), "%s", title ? title : "");
 
-    memset(&wc, 0, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = WndProc;
-    wc.hInstance = GetModuleHandleA(NULL);
-    wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-    wc.lpszClassName = "CtrPortWindow";
-    /* Symbol des Spiels (tools/icon.py); fehlt es, bleibt das von Windows. */
-    wc.hIcon = (HICON)LoadImageA(wc.hInstance, (LPCSTR)1, IMAGE_ICON,
-                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
-    wc.hIconSm = (HICON)LoadImageA(wc.hInstance, (LPCSTR)1, IMAGE_ICON,
-                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    if (!RegisterClassExA(&wc)) {
-        return 0;
-    }
+    if (!host_init(g_title)) return 0;
 
     g_dib = (uint8_t *)calloc((size_t)g_w * g_h * 4, 1);
     if (!g_dib) {
@@ -1299,9 +968,8 @@ int win_open(int width, int height, const char *title) {
 
     memset(g_pane, 0, sizeof(g_pane));
     setup_views();
-    g_pane[0].hwnd = create_pane_window(title, CW_USEDEFAULT, CW_USEDEFAULT,
-                                        (int)(g_pane[0].vw * g_wscale),
-                                        (int)(g_pane[0].vh * g_wscale));
+    g_pane[0].hwnd = host_create(g_title, 0, 0, 0, (int)(g_pane[0].vw * g_wscale),
+                                 (int)(g_pane[0].vh * g_wscale), g_no_activate);
     if (!g_pane[0].hwnd) return 0;
     pane_resize(&g_pane[0], g_wscale);
     if (g_npanes > 1 && !open_second()) return 0;
@@ -1313,31 +981,17 @@ int win_open(int width, int height, const char *title) {
 /* Zwischenbild ausserhalb des Takts von win_pump zeigen. */
 void win_redraw(void) {
     int i;
-    for (i = 0; i < g_npanes; i++) {
-        InvalidateRect(g_pane[i].hwnd, NULL, FALSE);
-        UpdateWindow(g_pane[i].hwnd);
-    }
+    for (i = 0; i < g_npanes; i++) host_repaint(g_pane[i].hwnd);
 }
 
 int win_pump(void) {
-    MSG msg;
-    int i;
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-        if (msg.message == WM_QUIT) {
-            return 0;
-        }
-        TranslateMessage(&msg);
-        DispatchMessageA(&msg);
-    }
-    for (i = 0; i < g_npanes; i++) {
-        InvalidateRect(g_pane[i].hwnd, NULL, FALSE);
-        UpdateWindow(g_pane[i].hwnd);
-    }
+    if (!host_pump()) return 0;
+    win_redraw();
     if (g_cursor_applied != g_cursor_mode) {
         /* Neuer Zeigermodus sofort, nicht erst bei der naechsten Bewegung. */
         int cx, cy;
         g_cursor_applied = g_cursor_mode;
-        if (cursor_pane(&cx, &cy) != NULL) apply_cursor();
+        if (cursor_pane(&cx, &cy) != NULL) host_cursor((int)g_cursor_mode);
     }
     return g_npanes > 0 && g_pane[0].hwnd != NULL;
 }
@@ -1372,12 +1026,12 @@ void win_status(const char *text, int line) {
 
 void win_set_title(const char *text) {
     if (g_npanes > 0 && g_pane[0].hwnd) {
-        SetWindowTextA(g_pane[0].hwnd, text ? text : "");
+        host_title(g_pane[0].hwnd, text ? text : "");
     }
     if (g_npanes > 1 && g_pane[1].hwnd) {
         char t[256];
         snprintf(t, sizeof(t), "%s - Touchscreen", text ? text : "");
-        SetWindowTextA(g_pane[1].hwnd, t);
+        host_title(g_pane[1].hwnd, t);
     }
 }
 
@@ -1400,12 +1054,11 @@ int win_debug(void) {
 
 void win_close(void) {
     int i, n = g_npanes;
-    g_npanes = 0;                 /* WndProc sieht ab hier keine Panes mehr */
+    g_npanes = 0;                 /* das Fenstersystem sieht ab hier keine Panes mehr */
     for (i = 0; i < n; i++) {
-        back_buffer_free(&g_pane[i]);
         if (g_pane[i].hwnd && g_detach_fn) g_detach_fn(g_pane[i].hwnd);
         if (g_pane[i].hwnd) {
-            DestroyWindow(g_pane[i].hwnd);
+            host_destroy(g_pane[i].hwnd);
             g_pane[i].hwnd = NULL;
         }
     }
@@ -1431,7 +1084,6 @@ void win_set_touch_rect(int x, int y, int w, int h) {
 void win_input_poll(WinInput *out) {
     int mx, my, md;
     int down[256];
-    HWND fg;
     if (out == NULL) return;
     memset(out, 0, sizeof(*out));
 
@@ -1477,9 +1129,10 @@ void win_input_poll(WinInput *out) {
      * Gamepad nur, solange dieses Fenster im Vordergrund ist. Sonst steuerte
      * ein Controller alle laufenden Instanzen gleichzeitig. Einstellung 2
      * laesst es immer wirken: zwei Spieler an einem PC. */
-    fg = GetForegroundWindow();
-    if (g_xinput_enabled == 2 || (fg != NULL && pane_of(fg) != NULL))
-        (void)xinput_poll(out);
+    if (g_xinput_enabled == 2 ||
+        (g_xinput_enabled && ((g_npanes > 0 && host_focused(g_pane[0].hwnd)) ||
+                              (g_npanes > 1 && host_focused(g_pane[1].hwnd)))))
+        (void)host_gamepad(out);
 
     if (g_has_touch_rect) {
         int px = mx, py = my, tx, ty;

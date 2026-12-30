@@ -492,7 +492,7 @@ static DWORD WINAPI net_thread(LPVOID arg) {
         if (select(0, &set, NULL, NULL, &tv) > 0) {
             struct sockaddr_in from;
             int fl = sizeof(from);
-            int n = recvfrom(u->sock, (char *)buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
+            int n = recvfrom(u->sock, (char *)buf, sizeof(buf), 0, (struct sockaddr *)&from, (void *)&fl);
             if (n > 0) {
                 EnterCriticalSection(&u->cs);
                 if (!online(u)) on_packet(u, buf, (uint32_t)n, &from);

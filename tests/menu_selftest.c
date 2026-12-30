@@ -160,3 +160,6 @@ int main(int argc, char **argv)
     }
     return fclose(g_out) != 0;
 }
+void win_clipboard_set(const char *s) { (void)s; }
+int win_clipboard_get(char *out, size_t n) { (void)out; (void)n; return 0; }
+int win_start_again(void) { return 1; }

@@ -1,0 +1,32 @@
+/* Der Teil von WinHTTP, den net/relay.c benutzt (WebSocket ueber ws:// und
+ * wss://); Umsetzung in ../winhttp.c. */
+#ifndef POSIX_WINHTTP_H
+#define POSIX_WINHTTP_H
+#include <windows.h>
+typedef void *HINTERNET;
+typedef uint16_t INTERNET_PORT;
+typedef enum {
+    WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE, WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE,
+    WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE,
+    WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE
+} WINHTTP_WEB_SOCKET_BUFFER_TYPE;
+enum { WINHTTP_ACCESS_TYPE_NO_PROXY = 1, WINHTTP_FLAG_SECURE = 0x800000,
+       WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET = 114, WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL = 116,
+       WINHTTP_QUERY_STATUS_CODE = 19, WINHTTP_QUERY_FLAG_NUMBER = 0x20000000 };
+#define WINHTTP_NO_REFERER NULL
+#define WINHTTP_DEFAULT_ACCEPT_TYPES NULL
+#define WINHTTP_NO_ADDITIONAL_HEADERS NULL
+HINTERNET WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWSTR bypass, DWORD flags);
+BOOL WinHttpSetTimeouts(HINTERNET s, int resolve, int connect, int send, int receive);
+HINTERNET WinHttpConnect(HINTERNET s, LPCWSTR host, INTERNET_PORT port, DWORD r);
+HINTERNET WinHttpOpenRequest(HINTERNET c, LPCWSTR verb, LPCWSTR path, LPCWSTR version, LPCWSTR ref,
+                             LPCWSTR *accept, DWORD flags);
+BOOL WinHttpSetOption(HINTERNET h, DWORD opt, LPVOID v, DWORD n);
+BOOL WinHttpSendRequest(HINTERNET r, LPCWSTR headers, DWORD nh, LPVOID body, DWORD nb, DWORD total, DWORD_PTR ctx);
+BOOL WinHttpReceiveResponse(HINTERNET r, LPVOID res);
+BOOL WinHttpQueryHeaders(HINTERNET r, DWORD what, LPCWSTR name, LPVOID out, LPDWORD n, LPDWORD index);
+HINTERNET WinHttpWebSocketCompleteUpgrade(HINTERNET r, DWORD_PTR ctx);
+DWORD WinHttpWebSocketSend(HINTERNET w, WINHTTP_WEB_SOCKET_BUFFER_TYPE t, const void *data, DWORD n);
+DWORD WinHttpWebSocketReceive(HINTERNET w, void *out, DWORD cap, DWORD *got, WINHTTP_WEB_SOCKET_BUFFER_TYPE *t);
+BOOL WinHttpCloseHandle(HINTERNET h);
+#endif

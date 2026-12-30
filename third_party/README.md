@@ -34,3 +34,11 @@ Debug- und DLL-Zugriff, in der Sandbox verboten).
 * Abgelegt: `vulkan_core.h`, `vulkan_win32.h`, `vk_platform.h`, `vk_video/`,
   **unveraendert**. Verwendet von `runtime/gpu/vk_d3d.c`; geladen wird Vulkan
   erst zur Laufzeit.
+
+## SDL-Header 3.2.10 (`third_party/SDL3/`)
+
+* Quelle: Debian-Paket `libsdl3-dev` 3.2.10+ds-1 (<https://www.libsdl.org>).
+* Lizenz: zlib, siehe `SDL3/LICENSE`.
+* Abgelegt: die Header ohne `SDL_test*`, `SDL_opengl*` und `SDL_egl.h`,
+  **unveraendert**. Verwendet von `runtime/posix/`; geladen wird SDL erst zur
+  Laufzeit.

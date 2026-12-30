@@ -627,7 +627,8 @@ int main(int argc, char **argv) {
     int shot_from = 0;
     int shot_guest = 0;
     int gast_shot_next = 0;
-    int renderer_hw = -1;     /* 0 = Software, 1 = D3D11, 2 = Vulkan, -1 = port.ini [display] renderer */
+    int renderer_hw = -1;     /* 0 = Software, 1 = D3D11, 2 = Vulkan, -1 = port.ini [display] renderer;
+                               ausserhalb von Windows wird aus 1 immer 2 */
     int scale = 0;
     int antialias = -1;       /* -1 = port.ini [display] antialias, Standard an */
     int smooth = -1;          /* -1 = port.ini [display] smooth */
@@ -788,6 +789,9 @@ int main(int argc, char **argv) {
         char v[32];
         renderer_hw = win_config_get("display", "renderer", v, sizeof(v)) && strcmp(v, "vulkan") == 0 ? 2 : 1;
     }
+#ifndef _WIN32
+    if (renderer_hw) renderer_hw = 2;
+#endif
     if (renderer_hw) gpu_pica_set_render_hw(renderer_hw);
 
     if (det || g_live != NULL) win_set_no_activate(1);

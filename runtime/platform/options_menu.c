@@ -37,6 +37,12 @@ enum {
     R_VOLUME, R_LANG, R_PAD, R_PLAYER,
     R_ONLINE, R_ROOM, R_NEWROOM, R_SERVER, R_STATE, R_N
 };
+/* Auswahl der Grafikausgabe: nur Windows hat zwei. */
+#ifdef _WIN32
+#define TAB_API TAB_VIEW
+#else
+#define TAB_API -1
+#endif
 static const struct { int tab; Txt name, help; } k_rows[R_N] = {
     { TAB_VIEW, { L"Fenstergr\u00f6\u00dfe", L"Window size" },
       { L"Gr\u00f6\u00dfe des Spielfensters", L"Size of the game window" } },
@@ -56,7 +62,7 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"Zwischenbilder; etwas mehr Verz\u00f6gerung", L"In-between frames; slightly more delay" } },
     { TAB_VIEW, { L"Bildrate anzeigen", L"Show frame rate" },
       { L"FPS des Spiels oben links", L"Game FPS in the top left corner" } },
-    { TAB_VIEW, { L"Grafikausgabe", L"Graphics API" },
+    { TAB_API, { L"Grafikausgabe", L"Graphics API" },
       { L"Gilt ab dem n\u00e4chsten Start des Spiels", L"Takes effect the next time the game starts" } },
     { TAB_TOUCH, { L"Klein im Hauptbild", L"Small overlay" },
       { L"", L"" } },                   /* Hilfe mit der Taste: pip_help */
@@ -322,22 +328,6 @@ static void start_edit(int id)
     g_edit_bad = 0;
 }
 
-static void copy_text(const char *s)
-{
-    size_t n = strlen(s) + 1;
-    HGLOBAL h;
-    if (!OpenClipboard(NULL)) return;
-    EmptyClipboard();
-    h = GlobalAlloc(GMEM_MOVEABLE, n);
-    if (h != NULL) {
-        void *p = GlobalLock(h);
-        if (p != NULL) memcpy(p, s, n);
-        GlobalUnlock(h);
-        if (p == NULL || SetClipboardData(CF_TEXT, h) == NULL) GlobalFree(h);
-    }
-    CloseClipboard();
-}
-
 static void edit_put(int c)
 {
     size_t n = strlen(g_edit_text), max = g_edit == R_ROOM ? RELAY_ROOM_MAX : RELAY_URL_MAX - 1;
@@ -349,19 +339,10 @@ static void edit_put(int c)
 
 static void paste(void)
 {
-    HANDLE h;
-    if (!OpenClipboard(NULL)) return;
-    h = GetClipboardData(CF_TEXT);
-    if (h != NULL) {
-        const char *p = GlobalLock(h);
-        size_t size = GlobalSize(h);
-        if (p != NULL) {
-            g_edit_text[0] = 0;
-            for (size_t i = 0; i < size && p[i]; i++) edit_put((unsigned char)p[i]);
-            GlobalUnlock(h);
-        }
-    }
-    CloseClipboard();
+    char v[RELAY_URL_MAX * 2];
+    if (!win_clipboard_get(v, sizeof(v))) return;
+    g_edit_text[0] = 0;
+    for (const char *p = v; *p; p++) edit_put((unsigned char)*p);
 }
 
 static void edit_frame(void)
@@ -387,20 +368,10 @@ static void edit_frame(void)
  * naechste freie Spielernummer und damit einen eigenen Spielstand. */
 static void start_player(void)
 {
-    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 4];
-    STARTUPINFOW si = { sizeof(si) };
-    PROCESS_INFORMATION pi;
     static ULONGLONG last;
-    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH || GetTickCount64() - last < 3000) return;
+    if (GetTickCount64() - last < 3000) return;
     last = GetTickCount64();
-    swprintf(cmd, MAX_PATH + 4, L"\"%ls\"", exe);
-    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-        printf("[port] weiterer Spieler: Fehler %lu\n", (unsigned long)GetLastError());
-        return;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    if (!win_start_again()) printf("[port] weiterer Spieler: Start fehlgeschlagen\n");
 }
 
 /* Einen Wert um dir (-1/+1) weiterstellen, anwenden und speichern. */
@@ -510,7 +481,7 @@ static void row_step(int id, int dir)
         case R_NEWROOM:
             if (dir > 0) {
                 online_new_room();
-                copy_text(online_room());
+                win_clipboard_set(online_room());
             }
             break;
         default: break;

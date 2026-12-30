@@ -19,7 +19,17 @@
 
 #define VK_NO_PROTOTYPES
 #include "../../third_party/vulkan/vulkan_core.h"
+#ifdef _WIN32
 #include "../../third_party/vulkan/vulkan_win32.h"
+#define VK_DLL "vulkan-1.dll"
+#define VK_SURF(X) X(CreateWin32SurfaceKHR)
+#else
+#include "vk_surface.h"
+#define VK_DLL "libvulkan.so.1"
+#define VK_SURF(X)
+const char *const *(*vk_exts_fn)(uint32_t *n);
+int (*vk_surface_fn)(void *instance, void *hwnd, uint64_t *surface);
+#endif
 #include "vk_spirv.h"
 
 /* ---- Vulkan-Funktionen -------------------------------------------------- */
@@ -28,7 +38,7 @@
     X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceMemoryProperties) \
     X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceFormatProperties) \
     X(EnumerateDeviceExtensionProperties) X(CreateDevice) X(GetDeviceProcAddr) \
-    X(CreateWin32SurfaceKHR) X(DestroySurfaceKHR) X(GetPhysicalDeviceSurfaceSupportKHR) \
+    VK_SURF(X) X(DestroySurfaceKHR) X(GetPhysicalDeviceSurfaceSupportKHR) \
     X(GetPhysicalDeviceSurfaceCapabilitiesKHR) X(GetPhysicalDeviceSurfaceFormatsKHR) \
     X(GetPhysicalDeviceSurfacePresentModesKHR)
 #define VK_DEV(X) X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueWaitIdle) X(QueueSubmit2) \
@@ -2164,14 +2174,14 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL on_message(VkDebugUtilsMessageSeverityFlag
 static int load_instance(void)
 {
     static const char *layer = "VK_LAYER_KHRONOS_validation";
-    const char *exts[3] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
-                            VK_EXT_DEBUG_UTILS_EXTENSION_NAME };
+    const char *exts[12] = { VK_KHR_SURFACE_EXTENSION_NAME };
+    uint32_t nx = 1;
     VkApplicationInfo ai = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     VkInstanceCreateInfo ci = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
     VkDebugUtilsMessengerCreateInfoEXT dc = { VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
     uint32_t ver = VK_API_VERSION_1_0;
     const char *e = getenv("HLE_VKVALID");      /* Pruefschicht des Vulkan SDK */
-    V.dll = LoadLibraryA("vulkan-1.dll");
+    V.dll = LoadLibraryA(VK_DLL);
     if (!V.dll) return 0;
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(V.dll, "vkGetInstanceProcAddr");
     if (!vkGetInstanceProcAddr) return 0;
@@ -2184,13 +2194,23 @@ static int load_instance(void)
     ai.pApplicationName = "3ds-recomp-core";
     ai.apiVersion = VK_API_VERSION_1_3;
     ci.pApplicationInfo = &ai;
-    ci.enabledExtensionCount = 2;
+#ifdef _WIN32
+    exts[nx++] = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+#else
+    if (vk_exts_fn) {
+        uint32_t i, k = 0;
+        const char *const *x = vk_exts_fn(&k);
+        for (i = 0; x && i < k && nx < 11; i++) if (strcmp(x[i], exts[0]) != 0) exts[nx++] = x[i];
+    }
+#endif
+    ci.enabledExtensionCount = nx;
     ci.ppEnabledExtensionNames = exts;
     V.valid = e && *e && *e != '0';
     if (V.valid) {
         ci.enabledLayerCount = 1;
         ci.ppEnabledLayerNames = &layer;
-        ci.enabledExtensionCount = 3;
+        exts[nx++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+        ci.enabledExtensionCount = nx;
         dc.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
         dc.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
         dc.pfnUserCallback = on_message;
@@ -2546,16 +2566,26 @@ static int chain_make(VkdChain *c, int w, int h)
 
 VkdChain *vkd_chain_create(void *hwnd)
 {
-    VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
     VkSemaphoreCreateInfo se = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkdChain *c = (VkdChain *)calloc(1, sizeof(*c));
     VkBool32 can = VK_FALSE;
     int i;
     if (!c) return NULL;
     c->hwnd = (HWND)hwnd;
-    si.hinstance = GetModuleHandleA(NULL);
-    si.hwnd = c->hwnd;
-    if (!ok(vkCreateWin32SurfaceKHR(V.inst, &si, NULL, &c->surf), "vkCreateWin32SurfaceKHR")) { free(c); return NULL; }
+#ifdef _WIN32
+    {
+        VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
+        si.hinstance = GetModuleHandleA(NULL);
+        si.hwnd = c->hwnd;
+        if (!ok(vkCreateWin32SurfaceKHR(V.inst, &si, NULL, &c->surf), "vkCreateWin32SurfaceKHR")) { free(c); return NULL; }
+    }
+#else
+    {
+        uint64_t s = 0;
+        if (!vk_surface_fn || !vk_surface_fn((void *)V.inst, hwnd, &s)) { free(c); return NULL; }
+        memcpy(&c->surf, &s, sizeof(s));
+    }
+#endif
     vkGetPhysicalDeviceSurfaceSupportKHR(V.pd, V.qf, c->surf, &can);
     for (i = 0; i < 9; i++) vkCreateSemaphore(V.dev, &se, NULL, &c->acq[i]);
     if (!can) { vkd_chain_destroy(c); return NULL; }

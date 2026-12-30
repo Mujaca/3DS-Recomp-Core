@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import modkit  # noqa: E402
 
 EXE = os.path.join(ROOT, "tools", "out", "romfs_overlay_selftest.exe")
+RUN, PATH = [EXE], str           # linux_test.py setzt hier WSL und dessen Pfade ein
 WORK = os.path.join(ROOT, "tools", "out", "romfs_overlay_test")
 
 FAILS = []
@@ -79,7 +80,7 @@ def test_decomp():
             src = os.path.join(WORK, "c%d_%d.bin" % (m, i))
             dst = src + ".out"
             wfile(src, comp)
-            p = subprocess.run([EXE, "decomp", src, dst], capture_output=True, text=True)
+            p = subprocess.run(RUN + ["decomp", PATH(src), PATH(dst)], capture_output=True, text=True)
             ok_c = p.returncode == 0 and open(dst, "rb").read() == data
             if not (ok_py and ok_c):
                 check(False, "Level-5 Methode %d Fall %d: py=%s c=%s" % (m, i, ok_py, ok_c))
@@ -121,7 +122,7 @@ def main():
     # leeres Mods-Verzeichnis -> inaktiv
     os.makedirs(os.path.join(mods, "leer", "romfs"))
     out = os.path.join(WORK, "virt.bin")
-    p = subprocess.run([EXE, "build", image, "0x1000", mods, out], capture_output=True, text=True)
+    p = subprocess.run(RUN + ["build", PATH(image), "0x1000", PATH(mods), PATH(out)], capture_output=True, text=True)
     check(p.returncode == 3, "ohne Mod-Datei inaktiv (Exit %d)" % p.returncode)
 
     new_s1 = blob(30, 333)
@@ -137,7 +138,7 @@ def main():
     wfile(os.path.join(mods, "b-mod", "romfs", "TOP.BIN"), winner)   # Gross/klein egal
     wfile(os.path.join(mods, "c-mod", "fa", "data", "arc", "test.fa", "txt", "en", "02.xs"), new_entry)
     wfile(os.path.join(mods, "c-mod", "fa", "data", "arc", "test.fa", "txt", "fr", "01.xs"), b"x")
-    p = subprocess.run([EXE, "build", image, "0x1000", mods, out], capture_output=True, text=True)
+    p = subprocess.run(RUN + ["build", PATH(image), "0x1000", PATH(mods), PATH(out)], capture_output=True, text=True)
     print(p.stdout, end="")
     check(p.returncode == 0, "Overlay aktiv, Lesen am Stueck == in Stuecken (Exit %d)" % p.returncode)
     if p.returncode != 0:
