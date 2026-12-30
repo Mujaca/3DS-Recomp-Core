@@ -32,7 +32,7 @@ static const Txt k_tabs[TAB_N] = {
 };
 
 enum {
-    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FILTER3, R_AA, R_SMOOTH, R_FPS,
+    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FILTER3, R_AA, R_SMOOTH, R_FPS, R_RENDERER,
     R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
     R_VOLUME, R_LANG, R_PAD, R_PLAYER,
     R_ONLINE, R_ROOM, R_NEWROOM, R_SERVER, R_STATE, R_N
@@ -56,6 +56,8 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"Zwischenbilder; etwas mehr Verz\u00f6gerung", L"In-between frames; slightly more delay" } },
     { TAB_VIEW, { L"Bildrate anzeigen", L"Show frame rate" },
       { L"FPS des Spiels oben links", L"Game FPS in the top left corner" } },
+    { TAB_VIEW, { L"Grafikausgabe", L"Graphics API" },
+      { L"Gilt ab dem n\u00e4chsten Start des Spiels", L"Takes effect the next time the game starts" } },
     { TAB_TOUCH, { L"Klein im Hauptbild", L"Small overlay" },
       { L"", L"" } },                   /* Hilfe mit der Taste: pip_help */
     { TAB_TOUCH, { L"Gr\u00f6\u00dfe", L"Size" },
@@ -221,6 +223,17 @@ static void online_state(wchar_t *out, size_t n)
     else swprintf(out, n, L"%ls", tr(&names[s]));
 }
 
+/* Gewaehlte Grafikausgabe (port.ini); gewechselt wird erst beim Start. */
+static int g_want_vk = -1;
+static int want_vulkan(void)
+{
+    char v[32];
+    if (g_want_vk < 0)
+        g_want_vk = win_config_get("display", "renderer", v, sizeof(v)) && strcmp(v, "vulkan") == 0;
+    return g_want_vk;
+}
+static const Txt k_restart = { L" (Neustart)", L" (restart)" };
+
 static void row_value(int id, wchar_t *out, size_t n)
 {
     int w = 0, h = 0;
@@ -256,6 +269,11 @@ static void row_value(int id, wchar_t *out, size_t n)
             else swprintf(out, n, L"%d FPS", hw_interp() > 1 ? 120 : 60);
             break;
         case R_FPS: swprintf(out, n, L"%ls", tr(win_fps_overlay() ? &k_on : &k_off)); break;
+        case R_RENDERER:
+            /* gewaehlt, aber noch nicht aktiv: mit Hinweis */
+            swprintf(out, n, L"%ls%ls", want_vulkan() ? L"Vulkan" : L"Direct3D 11",
+                     want_vulkan() != (strcmp(hw_driver_name(), "vulkan") == 0) ? tr(&k_restart) : L"");
+            break;
         case R_PIP:
             swprintf(out, n, L"%ls", tr(win_layout() == WIN_LAYOUT_PIP ? &k_on : &k_off));
             break;
@@ -459,6 +477,10 @@ static void row_step(int id, int dir)
         case R_FPS:
             win_set_fps_overlay(!win_fps_overlay());
             win_config_set("debug", "fps", win_fps_overlay() ? "1" : "0");
+            break;
+        case R_RENDERER:
+            g_want_vk = !want_vulkan();
+            win_config_set("display", "renderer", g_want_vk ? "vulkan" : "d3d11");
             break;
         case R_VOLUME:
             i = host_audio_volume() + 10 * dir;
@@ -797,7 +819,7 @@ const uint8_t *opt_image(unsigned *serial)
                       win_pip().pos, win_pip().margin, win_pip().opacity, win_pip().autobig);
         snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d %d %d %d %d %d", w, h,
                  win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter() * 8 + hw_texture_filter_3d(),
-                 hw_antialias() * 16 + win_fps_overlay() * 8 + hw_interp(), host_audio_volume(), g_lang, win_gamepad());
+                 want_vulkan() * 32 + hw_antialias() * 16 + win_fps_overlay() * 8 + hw_interp(), host_audio_volume(), g_lang, win_gamepad());
         if (g_tab == TAB_ONLINE) {
             int members = 0, s = online_relay() != NULL ? (int)relay_state(online_relay(), NULL, &members) : 0;
             n = (int)strlen(key);

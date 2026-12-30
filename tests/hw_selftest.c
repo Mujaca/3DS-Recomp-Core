@@ -2446,9 +2446,11 @@ static void test_specialized(ArmCpu *c)
         if (f) check(ok && bad == 0, "Zugeschnitten: ueberlappende Schichten in Reihenfolge");
     }
     /* "sharp" gegen von Hand (float64) gerechnete Werte: Rot in Szene F,
-       Zeile 2, Spalten 20..24; ungeschaerft waeren es 50 53 56 59 62. */
+       Zeile 4, Spalten 20..24; ungeschaerft waeren es 50 53 56 59 62. Rot
+       steht dort genau zwischen Minimum und Maximum (Gleichstand in sg):
+       D3D11, WARP und Vulkan muessen ihn gleich entscheiden. */
     {
-        static const int want[5] = { 49, 51, 54, 57, 60 };
+        static const int want[5] = { 54, 57, 59, 62, 65 };
         static unsigned char hd[48 * 48 * 4], out[1024];
         int w = 0, h = 0, off = 0;
         hw_set_specialized(1);
@@ -2460,7 +2462,7 @@ static void test_specialized(ArmCpu *c)
         }
         check(hw_surface_read(c->mem + FB, hd, (int)sizeof(hd), &w, &h) && w == 48, "Zugeschnitten: sharp lesbar");
         for (i = 0; i < 5; i++) {
-            int d = abs((int)hd[(2 * 48 + 20 + i) * 4] - want[i]);
+            int d = abs((int)hd[(4 * 48 + 20 + i) * 4] - want[i]);
             if (d > off) off = d;
         }
         check(off == 0, "Zugeschnitten: sharp wie nachgerechnet");
@@ -2591,7 +2593,8 @@ int main(int argc, char **argv) {
     arm_cpu_init(&c, mem, sizeof(mem));
     gpu_pica_set_raster_threads(0);
 
-    if (!hw_init(argc > 1 && strcmp(argv[1], "--warp") == 0 ? "warp" : NULL)) {
+    if (!hw_init(argc > 1 && strcmp(argv[1], "--warp") == 0 ? "warp" :
+                 argc > 1 && strcmp(argv[1], "--vulkan") == 0 ? "vulkan" : NULL)) {
         printf("FEHL D3D11-Device konnte nicht erzeugt werden\n");
         return 1;
     }

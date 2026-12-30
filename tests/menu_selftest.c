@@ -31,6 +31,7 @@ static int g_vk, g_char;                /* naechste Taste bzw. naechstes Zeichen
 int win_key_take_any(void) { int v = g_vk; g_vk = 0; return v; }
 int win_text_take(void) { int c = g_char; g_char = 0; return c; }
 void win_text_clear(void) { }
+int win_config_get(const char *s, const char *k, char *o, size_t n) { (void)s; (void)k; (void)o; (void)n; return 0; }
 int win_config_set(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; return 1; }
 void win_client_size(int *w, int *h) { *w = 1200; *h = 1440; }
 void win_size_step(int d) { (void)d; }
@@ -48,6 +49,7 @@ void win_set_menu_view(int on) { (void)on; }
 int hwp_active(void) { return 1; }
 int hwp_set_scale(int s) { return s; }
 int hw_scale(void) { return 4; }
+const char *hw_driver_name(void) { return "hardware"; }
 int hw_antialias(void) { return 1; }
 void hw_set_antialias(int on) { (void)on; }
 int hw_interp(void) { return 1; }

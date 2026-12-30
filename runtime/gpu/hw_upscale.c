@@ -187,6 +187,7 @@ static pD3DCompile g_compile;
 static HwuEntry g_e[HWU_N];
 static unsigned long long g_clock, g_order, g_bytes, g_budget;
 static int g_wait;
+static unsigned long long g_pre;       /* hwu_set_precompiled */
 #define CS_N 4                          /* Head, Mid, Tail 4, Tail 12 */
 static HANDLE g_thread[CS_N];
 static unsigned char *g_code[CS_N];
@@ -274,7 +275,7 @@ static DWORD WINAPI compile_thread(LPVOID arg)
     int i = (int)(intptr_t)arg;
     ID3DBlob *blob = NULL, *err = NULL;
     HRESULT hr;
-    if (cache_load(i)) return 0;
+    if (!g_pre && cache_load(i)) return 0;
     hr = g_compile(k_hlsl, strlen(k_hlsl), "hw_upscale", i == 2 ? t4 : i == 3 ? t12 : NULL,
                    NULL, entry[i], "cs_5_0", 0, 0, &blob, &err);
     if (FAILED(hr))
@@ -286,11 +287,13 @@ static DWORD WINAPI compile_thread(LPVOID arg)
     if (g_code[i]) {
         g_size[i] = ID3D10Blob_GetBufferSize(blob);
         memcpy(g_code[i], ID3D10Blob_GetBufferPointer(blob), g_size[i]);
-        cache_store(i);
+        if (!g_pre) cache_store(i);
     }
     ID3D10Blob_Release(blob);
     return 0;
 }
+
+void hwu_set_precompiled(unsigned long long vram) { g_pre = vram; }
 
 int hwu_init(void *device, void *context, void *compile)
 {
@@ -305,7 +308,8 @@ int hwu_init(void *device, void *context, void *compile)
     g_state = 0;
     /* hoechstens ein Viertel des Grafikspeichers, hoechstens 1 GB */
     g_budget = 256ull << 20;
-    if (SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &IID_IDXGIDevice, (void **)&dx))) {
+    if (g_pre / 4ull > g_budget) g_budget = g_pre / 4ull < (1ull << 30) ? g_pre / 4ull : 1ull << 30;
+    if (!g_pre && SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &IID_IDXGIDevice, (void **)&dx))) {
         if (SUCCEEDED(IDXGIDevice_GetAdapter(dx, &ad))) {
             DXGI_ADAPTER_DESC d;
             if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &d))) {

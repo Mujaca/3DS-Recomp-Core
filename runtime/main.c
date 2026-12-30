@@ -627,7 +627,7 @@ int main(int argc, char **argv) {
     int shot_from = 0;
     int shot_guest = 0;
     int gast_shot_next = 0;
-    int renderer_hw = 1;      /* M17: Hardware-Renderer ist Standard */
+    int renderer_hw = -1;     /* 0 = Software, 1 = D3D11, 2 = Vulkan, -1 = port.ini [display] renderer */
     int scale = 0;
     int antialias = -1;       /* -1 = port.ini [display] antialias, Standard an */
     int smooth = -1;          /* -1 = port.ini [display] smooth */
@@ -715,10 +715,11 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--single-window") == 0) win_set_split(0);
         else if (strcmp(argv[i], "--renderer") == 0 && i + 1 < argc) {
             const char *r = argv[++i];
-            if (strcmp(r, "hw") == 0) renderer_hw = 1;
+            if (strcmp(r, "hw") == 0 || strcmp(r, "d3d11") == 0) renderer_hw = 1;
+            else if (strcmp(r, "vulkan") == 0) renderer_hw = 2;
             else if (strcmp(r, "soft") == 0) renderer_hw = 0;
             else
-                printf("[port] unbekannter Renderer '%s' (erlaubt: soft, hw)\n", r);
+                printf("[port] unbekannter Renderer '%s' (erlaubt: soft, hw, d3d11, vulkan)\n", r);
         }
         else romfs = argv[i];
     }
@@ -783,7 +784,11 @@ int main(int argc, char **argv) {
 #ifdef GAME_PORT
     game_port_init();
 #endif
-    if (renderer_hw) gpu_pica_set_render_hw(1);
+    if (renderer_hw < 0) {
+        char v[32];
+        renderer_hw = win_config_get("display", "renderer", v, sizeof(v)) && strcmp(v, "vulkan") == 0 ? 2 : 1;
+    }
+    if (renderer_hw) gpu_pica_set_render_hw(renderer_hw);
 
     if (det || g_live != NULL) win_set_no_activate(1);
     if (!win_open(FB_W, FB_H, window_title)) {

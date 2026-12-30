@@ -16,6 +16,9 @@
 #define HWU_SCALE 4
 
 /* compile: D3DCompile (void *, die Signatur kennt hw_upscale.c). */
+/* Fertig uebersetzte Shader (Vulkan): kein Plattencache; vram = Grafikspeicher,
+ * 0 = D3D11. Vor hwu_init. */
+void hwu_set_precompiled(unsigned long long vram);
 int hwu_init(void *device, void *context, void *compile);
 void hwu_release(void);
 

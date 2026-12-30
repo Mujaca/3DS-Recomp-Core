@@ -89,7 +89,8 @@ static int g_hw_render = 0;
 
 int gpu_pica_set_render_hw(int on)
 {
-    if (on && !hw_init(NULL)) {
+    /* on: 1 = D3D11, 2 = Vulkan; ohne Vulkan springt D3D11 ein */
+    if (on && !(on == 2 && hw_init("vulkan")) && !hw_init(NULL)) {
         printf("[hw] Initialisierung fehlgeschlagen, Software-Pfad bleibt aktiv\n");
         return 0;
     }

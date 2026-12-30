@@ -4,7 +4,7 @@ The shared core for native Windows ports of Nintendo 3DS games built by
 **static recompilation** – no emulator at runtime. A game's ARM11 code is
 translated ahead of time into C (`tools/recomp`), and the runtime (`runtime/`)
 provides the 3DS kernel, system services, the PICA200 GPU (software rasterizer
-and a Direct3D 11 renderer), DSP audio and input. The
+and a hardware renderer for Direct3D 11 or Vulkan), DSP audio and input. The
 [Azahar](https://github.com/azahar-emu/azahar) emulator served only as a
 reference for reading and comparing behaviour; none of its code is linked.
 
@@ -42,6 +42,7 @@ What the runtime offers to every port:
   key bindings), keyboard and XInput gamepads
 * internal resolution up to 10x, anti-aliasing, texture filters including a
   small neural network that redraws text and 2D graphics
+* Direct3D 11 or Vulkan, selectable in the options menu (same picture)
 * in-between frames for 60 or 120 FPS from real geometry
 * both screens in one window, separate windows, or the touch screen as a small
   inset
@@ -93,12 +94,12 @@ tools/upscale/     training and export of the texture filter network
 tools/             prepare, build, tests, mod kit
 runtime/cpu/       CPU state, instruction semantics
 runtime/kernel/    SVCs, threads, IPC, 3DS services
-runtime/gpu/       PICA200 (software rasterizer, D3D11 renderer), texture decoders
+runtime/gpu/       PICA200 (software rasterizer, D3D11/Vulkan renderer), texture decoders
 runtime/audio/     DSP emulation (HLE), audio output
 runtime/net/       local wireless, relay connection
 runtime/platform/  Win32 window, input, options menu
 runtime/modding/   mod Lua host and function hooks
-third_party/       vendored Lua 5.4 sources (MIT)
+third_party/       vendored Lua 5.4 sources and Vulkan headers (MIT)
 tests/             recompiler, GPU, audio and runtime self-tests
 docs/              reference notes on the 3DS (German)
 ```

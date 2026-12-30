@@ -17,6 +17,7 @@
 #define COBJMACROS
 #include "hw_present.h"
 #include "hw_d3d11.h"
+#include "vk_d3d.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -73,7 +74,8 @@ static const char *k_hlsl_present =
 typedef struct {
     HWND hwnd;
     IDXGISwapChain1 *sc;
-    ID3D11RenderTargetView *rtv;
+    VkdChain *vk;                       /* statt sc: Ausgabe mit Vulkan */
+    ID3D11RenderTargetView *rtv;        /* mit vk nur waehrend eines Bildes, nicht gehalten */
     int w, h;
 } HwpChain;
 
@@ -261,11 +263,13 @@ int hwp_init(int canvas_w, int canvas_h)
     g_cw = canvas_w;
     g_ch = canvas_h;
     g_s = hw_scale();
-    if (FAILED(ID3D11Device_QueryInterface(g_dev, &k_iid_dxgi_device, (void **)&xd))) goto fail;
-    if (FAILED(IDXGIDevice_GetAdapter(xd, &ad))) goto fail;
-    if (FAILED(IDXGIAdapter_GetParent(ad, &k_iid_dxgi_factory2, (void **)&g_fac))) goto fail;
-    REL(ad);
-    REL(xd);
+    if (!vkd_active()) {
+        if (FAILED(ID3D11Device_QueryInterface(g_dev, &k_iid_dxgi_device, (void **)&xd))) goto fail;
+        if (FAILED(IDXGIDevice_GetAdapter(xd, &ad))) goto fail;
+        if (FAILED(IDXGIAdapter_GetParent(ad, &k_iid_dxgi_factory2, (void **)&g_fac))) goto fail;
+        REL(ad);
+        REL(xd);
+    }
     if (FAILED(ID3D11Device_CreateDeferredContext(g_dev, 0, &g_dc))) goto fail;
     vb = (ID3DBlob *)hw_compile_shader(k_hlsl_present, "QuadVS", "vs_5_0");
     pb = (ID3DBlob *)hw_compile_shader(k_hlsl_present, "QuadPS", "ps_5_0");
@@ -322,15 +326,27 @@ int hwp_init(int canvas_w, int canvas_h)
     g_txt_rgba = (unsigned char *)calloc((size_t)TXT_W * TXT_H, 4);
     if (!g_txt_rgba) goto fail;
     g_on = 1;
-    printf("[present] D3D11-Swapchain aktiv, interne Aufloesung %dx (%dx%d)\n", g_s,
+    printf("[present] %s-Swapchain aktiv, interne Aufloesung %dx (%dx%d)\n",
+           vkd_active() ? "Vulkan" : "D3D11", g_s,
            g_cw * g_s, g_ch * g_s);
     return 1;
 fail:
     REL(ad);
     REL(xd);
     hwp_shutdown();
-    printf("[present] D3D11-Ausgabe nicht verfuegbar, GDI-Ausgabe\n");
+    printf("[present] Ausgabe ueber die Grafikkarte nicht verfuegbar, GDI-Ausgabe\n");
     return 0;
+}
+
+static void chain_free(HwpChain *c)
+{
+    if (c->vk) {
+        vkd_chain_destroy(c->vk);
+        c->vk = NULL;
+        c->rtv = NULL;
+    }
+    REL(c->rtv);
+    REL(c->sc);
 }
 
 void hwp_detach(void *hwnd)
@@ -338,10 +354,9 @@ void hwp_detach(void *hwnd)
     int i;
     for (i = 0; i < 2; i++) {
         HwpChain *c = &g_chain[i];
-        if (c->hwnd != (HWND)hwnd || !c->sc) continue;
+        if (c->hwnd != (HWND)hwnd || (!c->sc && !c->vk)) continue;
         hw_lock();
-        REL(c->rtv);
-        REL(c->sc);
+        chain_free(c);
         hw_unlock();
         memset(c, 0, sizeof(*c));
     }
@@ -352,8 +367,7 @@ void hwp_shutdown(void)
     int i;
     hw_lock();
     for (i = 0; i < 2; i++) {
-        REL(g_chain[i].rtv);
-        REL(g_chain[i].sc);
+        chain_free(&g_chain[i]);
         memset(&g_chain[i], 0, sizeof(g_chain[i]));
     }
     REL(g_ovl_srv);
@@ -573,6 +587,34 @@ int hwp_frame(const unsigned char *mem, size_t mem_size, const HwpScreen scr[2],
     return 0;
 }
 
+/* Vulkan: Kette zum Fenster mit dem naechsten freien Bild. Ist gerade keins
+ * frei, wird die Sperre zwischen den Versuchen freigegeben (wie Present in
+ * hwp_present). */
+static HwpChain *chain_vk(HWND hwnd, int cw, int ch)
+{
+    HwpChain *c = NULL;
+    int i, again, tries;
+    for (i = 0; i < 2; i++)
+        if (g_chain[i].vk && g_chain[i].hwnd == hwnd) c = &g_chain[i];
+    if (c == NULL) {
+        for (i = 0; i < 2; i++)
+            if (!g_chain[i].vk) { c = &g_chain[i]; break; }
+        if (c == NULL || (c->vk = vkd_chain_create(hwnd)) == NULL) return NULL;
+        c->hwnd = hwnd;
+    }
+    for (tries = 0; tries < 500; tries++) {
+        VkdChain *vk = c->vk;
+        c->rtv = vkd_chain_begin(vk, cw, ch, &again);
+        if (c->rtv) return c;
+        if (!again) return NULL;
+        hw_unlock();
+        Sleep(tries < 20 ? 0 : 1);
+        hw_lock();
+        if (!g_on || c->vk != vk) return NULL;      /* Kette abgebaut */
+    }
+    return NULL;
+}
+
 static HwpChain *chain_for(HWND hwnd, int cw, int ch)
 {
     HwpChain *c = NULL;
@@ -757,7 +799,7 @@ int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
     if (nlines > 0) txt_render(lines, nlines);
     hw_lock();
     if (pd_on()) t_lock = pd_now_us();
-    c = chain_for((HWND)hwnd, cw, ch);
+    c = vkd_active() ? chain_vk((HWND)hwnd, cw, ch) : chain_for((HWND)hwnd, cw, ch);
     if (c == NULL) goto out;
     dc_setup(c->rtv, cw, ch);
     ID3D11DeviceContext_ClearRenderTargetView(g_dc, c->rtv, black);
@@ -833,7 +875,11 @@ int hwp_present(void *hwnd, int cw, int ch, const HwpView *views, int nviews,
     }
     dc_execute();
     t = pd_on() ? pd_now_us() : 0;
-    {
+    if (c->vk) {
+        c->rtv = NULL;
+        ok = vkd_chain_present(c->vk);
+        if (pd_on()) t_pres = pd_now_us() - t;
+    } else {
         /* Arbeitspaket 12: Present blockiert, solange die GPU mit der
            Warteschlange im Rueckstand ist (gemessen bis ~140-210 ms am
            Stueck). Unter hw_lock stand dann auch der GX-Worker. Deshalb

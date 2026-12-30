@@ -25,3 +25,12 @@ Nicht gebaut: `lua.c`, `luac.c` (eigenstaendige Programme), `linit.c`
 (oeffnet alle Bibliotheken; die Runtime oeffnet nur die erlaubten selbst),
 `liolib.c`, `loslib.c`, `ldblib.c`, `loadlib.c` (Datei-, Betriebssystem-,
 Debug- und DLL-Zugriff, in der Sandbox verboten).
+
+## Vulkan-Header 1.4.370 (`third_party/vulkan/`)
+
+* Quelle: Vulkan SDK 1.4.370.0 (LunarG, <https://vulkan.lunarg.com>), Ordner
+  `Include`; dieselben Dateien wie <https://github.com/KhronosGroup/Vulkan-Headers>.
+* Lizenz: "Apache-2.0 OR MIT", hier unter MIT, siehe `vulkan/LICENSE`.
+* Abgelegt: `vulkan_core.h`, `vulkan_win32.h`, `vk_platform.h`, `vk_video/`,
+  **unveraendert**. Verwendet von `runtime/gpu/vk_d3d.c`; geladen wird Vulkan
+  erst zur Laufzeit.

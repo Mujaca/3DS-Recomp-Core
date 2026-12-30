@@ -54,6 +54,7 @@
 #include <string.h>
 
 #include "gpu.h"
+#include "vk_d3d.h"
 
 /* d3d11.dll/d3dcompiler_47.dll werden erst mit dem HW-Renderer geladen, damit
    der Software-Pfad ohne diese DLLs startet. */
@@ -528,7 +529,7 @@ static int tex_diag_on(void)
     return g_tex_diag;
 }
 
-const char *hw_driver_name(void) { return g_warp ? "warp" : "hardware"; }
+const char *hw_driver_name(void) { return vkd_active() ? "vulkan" : g_warp ? "warp" : "hardware"; }
 void hw_stats(unsigned long long *draws, unsigned long long *flushes) {
     if (draws) *draws = g_draws;
     if (flushes) *flushes = g_flushes;
@@ -1097,7 +1098,7 @@ static const char *k_hlsl =
     "  float tm = (rg.x >= ba.x) ? rg.y : ba.y;\n"
     "  float t1 = saturate((tm - 0.5) * (1.0 + 1.3 * (1.0 - rho)) + 0.5);\n"
     "  t1 = t1 * t1 * (3.0 - 2.0 * t1);\n"
-    "  float4 sg = (abs(t0 - tm) <= abs(1.0 - t0 - tm)) ? 1.0 : -1.0;\n"
+    "  float4 sg = (abs(t0 - tm) <= abs(1.0 - t0 - tm) + 1.0 / 1024.0) ? 1.0 : -1.0;\n"
     "  float4 e = clamp(v + sg * d * (t1 - tm), min(lo, v), max(hi, v));\n"
     "  e = lerp(v, e, saturate(d * (255.0 / 24.0))) * nn;\n"
     "  e.a = saturate(e.a);\n"
@@ -1163,9 +1164,7 @@ static const char *k_hlsl =
     "  return (uint4)round(saturate(float4(rgb, r.a)) * 255.0);\n"
     "}\n"
     /* Alle drei Einheiten in einer Schleife (der Filter steht so nur einmal
-       im Bytecode; ausgerollt scheitert fxc am allgemeinen Shader). In der
-       Schleife schaerft "sharp" an manchen Texelreihen nicht (nachgerechnet,
-       test_specialized); die zugeschnittene Fassung rechnet richtig.
+       im Bytecode; ausgerollt scheitert fxc am allgemeinen Shader).
        Ableitungen vorher, ausserhalb jeder Verzweigung. */
     "void ft_all(PSIn i, out uint4 r[3]) {\n"
     "  float2 uv[3] = { i.uv0, i.uv1, i.uv2 };\n"
@@ -2494,6 +2493,17 @@ static int init_pipeline(void) {
     return 1;
 }
 
+/* <exe-Ordner>\shadercache, wird angelegt. */
+static void shadercache_dir(char *out, size_t n)
+{
+    char exe[MAX_PATH], *slash;
+    DWORD len = GetModuleFileNameA(NULL, exe, sizeof(exe));
+    if (len == 0 || len >= sizeof(exe) || (slash = strrchr(exe, '\\')) == NULL) snprintf(exe, sizeof(exe), ".");
+    else *slash = '\0';
+    snprintf(out, n, "%s\\shadercache", exe);
+    CreateDirectoryA(out, NULL);
+}
+
 int hw_init(const char *driver) {
     D3D11_FEATURE_DATA_THREADING dummy;
     D3D_FEATURE_LEVEL fl;
@@ -2504,6 +2514,23 @@ int hw_init(const char *driver) {
         g_hw_cs_init = 1;
     }
     if (g_ready) return 1;
+    if (driver != NULL && strcmp(driver, "vulkan") == 0) {
+        char dir[MAX_PATH + 16];
+        shadercache_dir(dir, sizeof(dir));
+        if (!vkd_create(&g_dev, &g_ctx, dir)) {
+            printf("[hw] Vulkan nicht verfuegbar\n");
+            return 0;
+        }
+        g_warp = 0;
+        g_pfn_d3d_compile = vkd_compile;
+        if (!init_pipeline()) {
+            hw_shutdown();
+            return 0;
+        }
+        g_ready = 1;
+        printf("[hw] Vulkan aktiv (%s)\n", vkd_name());
+        return 1;
+    }
     if (!hw_load_dlls()) {
         fprintf(stderr, "[hw] D3D11 nicht ladbar, Software-Pfad bleibt aktiv\n");
         return 0;
@@ -3986,7 +4013,7 @@ static DWORD WINAPI filt_compile_thread(LPVOID arg)
 {
     static const D3D_SHADER_MACRO defs[2] = { { "HW_TEXFILTER", "1" }, { NULL, NULL } };
     (void)arg;
-    if (filt_cache_load(0, "ps") && filt_cache_load(1, "gs")) {
+    if (!vkd_active() && filt_cache_load(0, "ps") && filt_cache_load(1, "gs")) {
         g_filt_hr = S_OK;
         return 0;
     }
@@ -4001,7 +4028,7 @@ static DWORD WINAPI filt_compile_thread(LPVOID arg)
     if (SUCCEEDED(g_filt_hr) && g_filt_blob[0] && g_filt_blob[1]) {
         filt_code_from_blob(0);
         filt_code_from_blob(1);
-        if (g_filt_code[0] && g_filt_code[1]) {
+        if (!vkd_active() && g_filt_code[0] && g_filt_code[1]) {
             filt_cache_store(0, "ps");
             filt_cache_store(1, "gs");
         }
@@ -4542,6 +4569,14 @@ static void spec_queue(HwSpec *s)
 {
     int i;
     s->state = 1;
+    if (vkd_active()) {
+        /* Nur die Werte ablegen; uebersetzt wird die Pipeline (vkd_ready). */
+        s->ps = NULL;
+        vkd_create_spec(g_dev, s->w, (s->w[34] & 16u) != 0u, (s->w[34] & 32u) != 0u, &s->ps);
+        s->state = s->ps ? 2 : -1;
+        if (s->ps) InterlockedIncrement(&g_spec_built);
+        return;
+    }
     if (g_filt_sync) { spec_build(s); return; }
     if (!g_spec_ev) {
         InitializeCriticalSection(&g_spec_cs);
@@ -5054,6 +5089,8 @@ static void pend_flush(void)
     ID3D11PixelShader *spec;
     ID3D11BlendState *hb = NULL;
     float hbf[4];
+    ID3D11PixelShader *spec0;
+    ID3D11BlendState *hb0;
     UINT base, no, nx = (UINT)g_midx_n;
 
     g_midx_n = 0;
@@ -5104,7 +5141,8 @@ static void pend_flush(void)
     if (hires) aa_batch(g_cur_surf, src, n);
     base = g_vb_pos;
     if (!layered) nl = 1;
-    spec = NULL;
+    spec = spec0 = NULL;
+    hb0 = NULL;
     /* Erst alle Schichten nativ, dann (M17) alle in interner Aufloesung:
        die beiden Ziele sind unabhaengig, je Ziel bleibt die Reihenfolge.
        Die Ueberschneidungspruefung laeuft nativ; die Momentaufnahme des
@@ -5119,10 +5157,26 @@ static void pend_flush(void)
         if (k == 1) {
             spec = spec_get(filt);
             if (spec && hb_possible(&g_state) && !(hb = hb_state(&g_state, hbf))) spec = NULL;
+            spec0 = spec;
+            hb0 = hb;
         }
+        if (k >= 2) { spec = spec0; hb = hb0; }
         if (k >= 1 && spec) {
             ID3D11DeviceContext_PSSetShader(g_ctx, spec, NULL, 0);
             fz_bind(k, hb, hbf);
+            if (vkd_active() && !vkd_ready(g_ctx, g_filt_sync)) {
+                /* Pipeline noch in Arbeit: solange der allgemeine Shader */
+                fz_unbind(hb != NULL);
+                spec = NULL;
+                hb = NULL;
+                if (k >= 2) mid_bind(k - 2);
+                ID3D11DeviceContext_PSSetShader(g_ctx, filt ? g_ps_filt : g_ps, NULL, 0);
+            }
+        }
+        if (filt && !spec && vkd_active() && !g_filt_sync && !vkd_ready(g_ctx, 0)) {
+            /* auch der allgemeine Filter-Shader ist noch in Arbeit: ungefiltert */
+            filt_bind(0);
+            filt = 0;
         }
         for (l = 1; l <= (k >= 1 && hb ? 1 : nl); l++) {
             UINT v0 = 0, vn = n;
@@ -6972,7 +7026,8 @@ static void hw_list_begin_l(void) {
        Byte-Hash gegen den Gastspeicher geprueft (CPU-Schreibzugriffe). */
     g_list_serial++;
     if ((TF_REDRAW(g_texfilter) || TF_REDRAW(g_texfilter3)) && g_scale > 1 && g_ready &&
-        hwu_init(g_dev, g_ctx, (void *)g_pfn_d3d_compile)) {
+        (hwu_set_precompiled(vkd_active() ? vkd_vram() : 0ull),
+         hwu_init(g_dev, g_ctx, (void *)g_pfn_d3d_compile))) {
         int n;
         pend_flush();                   /* hwu_step kann alte Bilder freigeben */
         for (n = 0; n < 3; n++) g_up_srv[n] = NULL;
