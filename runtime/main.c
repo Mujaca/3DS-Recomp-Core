@@ -32,6 +32,7 @@
 #include "framebuffer.h"
 #include "gpu.h"
 #include "hle.h"
+#include "titles.h"
 #include "hw_d3d11.h"
 #include "hw_upscale.h"
 #include "hw_present.h"
@@ -638,6 +639,7 @@ int main(int argc, char **argv) {
     int mods_cli = -1;            /* -1 = port.ini [mods] enabled entscheidet */
     const char *mods_dir = NULL;
     int console_cli = -1;         /* -1 = port.ini [debug] console */
+    const char *titles = "out/titles";   /* DLCs (tools/titles.py); "none" = keine */
     int mute = 0;                 /* nur Host-Ausgabe, Gast unveraendert */
     /* Arbeitspaket 7: Ausgabe immer in logs/port-*.log (logtee.h). */
     log_init();
@@ -678,6 +680,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--press") == 0 && i + 1 < argc)
             g_press_n = press_spec_parse(argv[++i], g_press, g_press_n, PRESS_MAX);
         else if (strcmp(argv[i], "--savedata") == 0 && i + 1 < argc) savedata = argv[++i];
+        else if (strcmp(argv[i], "--titles") == 0 && i + 1 < argc) titles = argv[++i];
         else if (strcmp(argv[i], "--deterministic") == 0) det = 1;
         else if (strcmp(argv[i], "--mute") == 0) mute = 1;
         else if (strcmp(argv[i], "--mods") == 0) mods_cli = 1;
@@ -759,6 +762,7 @@ int main(int argc, char **argv) {
         hle_set_savedata_dir(savedata);
         printf("[port] Spielstaende: %s\n", savedata);
     }
+    titles_init(titles);
     hle_set_deterministic(det);
     {
         /* Mods (docs/MODDING.md): standardmaessig aus; port.ini [mods]

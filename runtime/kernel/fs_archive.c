@@ -395,6 +395,19 @@ int64_t fs_archive_open(uint32_t archive_id, const uint8_t *raw, uint32_t raw_le
              * oeffnet hle.c ueber binaere SelfNCCH-Pfade; alle anderen
              * Operationen lehnt resolve() ab. */
             return register_archive(archive_id, "");
+        case FS_ARCHIVE_NCCH: {
+            /* Pfad {u64 titel, u32 medium, u32 0}. Azahar ArchiveFactory_NCCH
+             * prueft beim Oeffnen nur die Laenge; ob der Titel da ist, zeigt
+             * erst die Datei. Als Wurzel dient die Titel-Id. */
+            uint32_t id[2];
+            if (raw == NULL || raw_len != 16) {
+                if (result) *result = FS_RESULT_INVALID_PATH;
+                return -1;
+            }
+            memcpy(id, raw, 8);
+            snprintf(root, sizeof(root), "%08X%08X", id[1], id[0]);
+            return register_archive(archive_id, root);
+        }
         case ARCHIVE_SAVEDATA:
             savedata_paths(program_id, root, sizeof(root), meta, sizeof(meta));
             if (!path_is_dir(root)) {
@@ -509,7 +522,7 @@ static uint32_t resolve(uint64_t handle, const char *guest, char *host, size_t h
     if (a == NULL) return FS_RESULT_INVALID_ARCHIVE_HANDLE;
     /* Azahar SelfNCCHArchive: Delete/Rename/Create/OpenDirectory ->
      * UnsupportedOpenFlags; OpenFile mit Textpfad -> InvalidPath. */
-    if (a->id == ARCHIVE_SELFNCCH) return FS_RESULT_UNSUPPORTED_OPEN_FLAGS;
+    if (a->id == ARCHIVE_SELFNCCH || a->id == FS_ARCHIVE_NCCH) return FS_RESULT_UNSUPPORTED_OPEN_FLAGS;
     if (!guest_rel(guest, rel, rel_n)) return FS_RESULT_INVALID_PATH;
     build_host(a->root, rel, host, host_n);
     return FS_RESULT_SUCCESS;
@@ -650,8 +663,10 @@ uint32_t fs_archive_get_free_bytes(uint64_t handle, uint64_t *bytes) {
         return FS_RESULT_SUCCESS;
     }
     /* SelfNCCHArchive::GetFreeBytes: 0. */
-    if (bytes) *bytes = (fs_archive_id(handle) == ARCHIVE_SELFNCCH) ? 0ull
-                                                                     : 32ull * 1024ull * 1024ull;
+    if (bytes) {
+        uint32_t id = fs_archive_id(handle);
+        *bytes = id == ARCHIVE_SELFNCCH || id == FS_ARCHIVE_NCCH ? 0ull : 32ull * 1024ull * 1024ull;
+    }
     return FS_RESULT_SUCCESS;
 }
 

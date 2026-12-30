@@ -48,7 +48,7 @@ if [ -f test/replay.txt ]; then
     for r in vulkan soft; do
         echo "Aufnahme mit $r (ein bis mehrere Minuten, bitte nichts druecken) ..."
         rm -rf mac-test/sd; cp -R test/state mac-test/sd; cp test/replay.txt "mac-test/$r.txt"
-        { time HLE_LANG=en HLE_MUTE=1 ./out/port-mac out/romfs --no-mods --mute --savedata mac-test/sd \\
+        { time HLE_LANG=en HLE_MUTE=1 ./out/port-mac out/romfs --no-mods --titles none --mute --savedata mac-test/sd \\
             --live "mac-test/$r.txt" --deterministic --renderer $r; } > "mac-test/$r.log" 2>&1
         echo "replay_$r $?" | tee -a mac-test/ergebnis.txt
     done
@@ -111,7 +111,7 @@ def main():
         text("test.command", TEST, 0o755)
         text("LIESMICH.txt", README % name)
         put(os.path.join(out, "port-mac"), "out/port-mac", 0o755)
-        for n in ("romfs", "exefs", "romfs_image.bin"):
+        for n in ("romfs", "exefs", "romfs_image.bin", "titles"):
             if os.path.exists(os.path.join(out, n)):
                 put(os.path.join(out, n), "out/" + n)
         for n in ("game.json", "menu.json"):

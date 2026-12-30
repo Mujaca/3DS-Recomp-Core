@@ -84,6 +84,7 @@ A game folder contains
 
 ```powershell
 python tools/prepare.py --game <game folder>   # extract your dump
+python tools/titles.py --game <game folder>    # optional: add your decrypted DLC
 python tools/build.py --game <game folder>     # recompile + compile -> out/port.exe
 python tools/build.py --game <game folder> --target linux    # -> out/port
 python tools/build.py --game <game folder> --target macos    # -> out/port-mac

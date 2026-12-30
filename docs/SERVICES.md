@@ -6,8 +6,8 @@ und wohin es weitergeht.
 **Stand:** Tabellen, gepruefte Puffer und Protokoll gibt es
 (`runtime/kernel/ipc.h`). Darauf laufen `frd:u`, `cecd:u`, `soc:U`
 (`svc_online.c`), `am:u` und `nim:aoc` (`svc_title.c`). Die uebrigen Dienste
-stehen noch als `switch` in `kernel/hle.c`. Titelverwaltung und Profil (Abschnitt
-3) sind offen.
+stehen noch als `switch` in `kernel/hle.c`. Die Titelverwaltung kennt DLCs
+(Abschnitt 3); das Profil ist offen.
 
 ## Warum die Antworten genau sein muessen
 
@@ -24,7 +24,7 @@ installiert".
 | `frd:u` | 0015, 0017 | je Freund ein leerer Eintrag |
 | `frd:u` | 0009 GetMyScreenName | Name aus dem Profil (`cfg`) |
 | `am:u` | 1005, 100D | `0xD8A083FA`, nicht installiert |
-| `am:u` | 1001, 1007 | 0 Eintraege |
+| `am:u` | 1001, 1003, 1006, 1007 | 0 Eintraege |
 | `cecd:u` | 0012 OpenAndRead | `0xC8810BEF`, keine Daten |
 | `soc:U` | 0001 | ok; Sockets selbst fehlen |
 
@@ -58,12 +58,21 @@ Laenge, `ipc_write` schreibt nie darueber hinaus. Ein `IPC_ECHT`es Kommando mit
 Ausgabepuffer muss ihn auch beschreiben. `p` ist eine Kopie der Anfrage; die
 Antwort ueberschreibt sie nicht.
 
-## 3. Bausteine hinter den Diensten (offen)
+## 3. Bausteine hinter den Diensten
 
-* **Titelverwaltung:** welches Spiel, welche Updates und welche DLCs vorhanden
-  sind. `am`, `nim` und das Dateisystem fragen dort nach; ein DLC ist dann vor
-  allem ein Eintrag.
-* **Profil:** Name, Mii und Freundescode an einer Stelle fuer `cfg` und `frd`.
+* **Titelverwaltung** (`kernel/titles.h`): welche DLCs vorhanden sind. `am:u`
+  fragt dort nach, und das Dateisystem oeffnet darueber die Inhalte (Archiv
+  `0x2345678A`, RomFS und ExeFS).
+
+  `python tools/titles.py --game <spielordner>` prueft die entschluesselten
+  `.cia`, `.cxi`, `.cfa` und `.app` im Spielordner und legt sie nach
+  `out/titles`. Eine verschluesselte `.cia` neben den entschluesselten `.cxi`
+  liefert Version und Liste der Inhalte. Ohne `out/titles` ist nichts
+  installiert; `--titles none` blendet beim Start alles aus.
+
+  Updates (`0004000E...`) nimmt das Werkzeug nicht an: sie ersetzen Code, und der
+  muesste mit uebersetzt werden.
+* **Profil (offen):** Name, Mii und Freundescode an einer Stelle fuer `cfg` und `frd`.
 * **Netz:** `net/uds_net.c` und `net/relay.c` bleiben. StreetPass und eine
   Freundesliste koennten spaeter ueber denselben Server laufen.
 
@@ -75,10 +84,8 @@ Antwort ueberschreibt sie nicht.
 
 ## Wie es weitergeht
 
-1. Titelverwaltung, zunaechst mit der Antwort "kein DLC"; `am` und `nim` fragen
-   dann dort nach.
-2. `fs`, `gsp`, `dsp` und die anderen grossen Dienste erst umziehen, wenn dort
-   ohnehin etwas geaendert wird.
+`fs`, `gsp`, `dsp` und die anderen grossen Dienste erst umziehen, wenn dort ohnehin
+etwas geaendert wird.
 
 Nach jedem Schritt laufen `tools/check.py` (darin `tests/service_test.py`) und
 eine aufgezeichnete Spielsitzung. Aendert sich eine Antwort, kann sich auch der

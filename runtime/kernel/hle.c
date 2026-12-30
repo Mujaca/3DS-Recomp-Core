@@ -10,6 +10,7 @@
 #include "game_config.h"
 #include "fs_archive.h"
 #include "romfs_overlay.h"
+#include "titles.h"
 #include "lua_host.h"
 #include "mod_hooks.h"
 #include "gpu.h"
@@ -554,6 +555,7 @@ typedef struct {
     char path[FS_ARCHIVE_PATH_MAX];  /* Host-Pfad, auch unter --savedata */
     FILE *fp;
     uint32_t size;
+    uint32_t base;   /* Anfang in der Host-Datei (RomFS-Abbild, Inhalt eines DLC) */
     int fixed_size;  /* ExtSaveData: Groesse bleibt fest (Azahar FixSizeDiskFile) */
     int virt;        /* 1 = virtuelles RomFS-Abbild mit Mods (romfs_overlay.c) */
     int exefs;       /* 1 = SelfNCCH-ExeFS-Abschnitt: nur ganz lesbar (Azahar ExeFSSectionFile) */
@@ -2242,6 +2244,7 @@ static int open_guest_file(const char *guest_path, FileSlot **slot_out) {
             g_files[i].fp = fp;
             g_files[i].size = (uint32_t)sz;
             g_files[i].virt = 0;
+            g_files[i].base = 0;
             g_files[i].exefs = 0;
             g_files[i].fixed_size = 0;
             *slot_out = &g_files[i];
@@ -2294,6 +2297,7 @@ static int fs_open_host_file(const char *host, const char *label, FileSlot **slo
             g_files[i].fp = fp;
             g_files[i].size = (uint32_t)sz;
             g_files[i].virt = 0;
+            g_files[i].base = 0;
             g_files[i].exefs = 0;
             g_files[i].fixed_size = 0;
             *slot_out = &g_files[i];
@@ -2340,8 +2344,12 @@ static uint32_t selfncch_open_file(uint32_t path_type, const uint8_t *raw, int l
             }
             return FS_RESULT_ROMFS_NOT_FOUND;
         }
-        if (fs_open_host_file("out/romfs_image.bin", "out/romfs_image.bin", slot_out))
+        if (fs_open_host_file("out/romfs_image.bin", "out/romfs_image.bin", slot_out)) {
+            /* Vor den Daten liegen 0x1000 Byte Pruefsummen; die Engine liest ab
+               dem RomFS-Kopf (Level 3). */
+            (*slot_out)->base = 0x1000;
             return FS_RESULT_SUCCESS;
+        }
         return FS_RESULT_ROMFS_NOT_FOUND;
     }
     if (kind == 1) return FS_RESULT_COMMAND_NOT_ALLOWED;
@@ -2361,6 +2369,32 @@ static uint32_t selfncch_open_file(uint32_t path_type, const uint8_t *raw, int l
         return FS_RESULT_EXEFS_SECTION_NOT_FOUND;
     }
     return FS_RESULT_INVALID_PATH;
+}
+
+/* Archiv 0x2345678A: Datei in einem installierten Titel. Pfad wie Azahar
+ * archive_ncch.cpp: {u32 0, u32 inhalt, u32 bereich, char exefs_name[8]},
+ * Bereich 0 = RomFS, 2 = ExeFS. */
+static uint32_t ncch_open_file(uint64_t title, uint32_t path_type, const uint8_t *raw, int len,
+                               FileSlot **slot_out) {
+    uint32_t w[3], off, size;
+    char name[9] = { 0 }, host[FS_ARCHIVE_PATH_MAX];
+    *slot_out = NULL;
+    if (path_type != 2u || len != 20) return FS_RESULT_INVALID_PATH;
+    memcpy(w, raw, 12);
+    memcpy(name, raw + 12, 8);
+    if (w[0] != 0u || (w[2] != 0u && w[2] != 2u)) return FS_RESULT_INVALID_PATH;
+    if (!titles_region(title, w[1], w[2] ? name : NULL, host, sizeof(host), &off, &size)
+        || !fs_open_host_file(host, host, slot_out)) {
+        static uint64_t told;       /* Spiele fragen z. B. staendig nach der Wortliste 000400DB00010302 */
+        if (told != title)
+            printf("[titel] %016llX Inhalt %u Bereich %u \"%s\" gibt es nicht\n",
+                   (unsigned long long)title, w[1], w[2], name);
+        told = title;
+        return FS_RESULT_NOT_FOUND;
+    }
+    (*slot_out)->base = off;
+    (*slot_out)->size = size;
+    return FS_RESULT_SUCCESS;
 }
 
 static void fs_reply_result(Ipc *r, uint32_t cmd, uint32_t res) {
@@ -2407,6 +2441,13 @@ static void fs_command(Ipc *r, uint32_t *p) {
                     nm[8] = 0;
                     snprintf(path, sizeof(path), "selfncch:%u:%s", (unsigned)raw[0], nm);
                 }
+            } else if (archive != 0 && fs_archive_id(archive) == FS_ARCHIVE_NCCH) {
+                fs_archive_root(archive, host, sizeof(host));
+                res = ncch_open_file(strtoull(host, NULL, 16), type, raw, len, &slot);
+                if (res == FS_RESULT_SUCCESS) {
+                    h = (uint32_t)alloc_handle(SVC_FILE, "file");
+                    if (h && h < MAX_HANDLES) g_handles[h].file = (int)(slot - g_files);
+                }
             } else if (archive != 0 && path[0]) {
                 res = fs_archive_open_file(archive, path, mode, attrs, host, sizeof(host), &fixed);
                 if (res == FS_RESULT_SUCCESS) {
@@ -2452,6 +2493,12 @@ static void fs_command(Ipc *r, uint32_t *p) {
             fpath[0] = 0;
             if (aid == 3) {
                 res = selfncch_open_file(ftype, fraw, flen, &slot);
+            } else if (aid == FS_ARCHIVE_NCCH) {
+                uint64_t title = 0;
+                if (alen == 16) {
+                    memcpy(&title, araw, 8);
+                    res = ncch_open_file(title, ftype, fraw, flen, &slot);
+                }
             } else {
                 int64_t ah = fs_archive_open(aid, araw, (uint32_t)(alen > 0 ? alen : 0),
                                              fs_archive_program_id(), &res);
@@ -2872,16 +2919,11 @@ static void file_command(Ipc *r, uint32_t *p) {
                     /* Virtuelles RomFS (Mods): Stream-Offset = Level-3-Offset. */
                     done = (uint32_t)rfo_read(offset, dp, length);
                 } else if (f->fp) {
-                    /* Das SelfNCCH-Image enthaelt ein 0x1000-Byte-IVFC-Praefix.
-                       Die Engine parst die RomFS-Metadaten aber ab Offset 0
-                       (Header @0, Hash-Tabellen @0x28/0x160, Metadaten @0x4C/
-                       0xAF4, Dateidaten @0xDD80). */
-                    long foff = (long)offset;
-                    if (f->path != NULL && strstr(f->path, "romfs_image.bin") != NULL) {
-                        foff += 0x1000;
-                    }
-                    fseek(f->fp, foff, SEEK_SET);
-                    done = (uint32_t)fread(dp, 1, length, f->fp);
+                    uint32_t n = length;
+                    /* Ausschnitt einer Datei: nicht dahinter weiterlesen */
+                    if (f->base) n = offset >= f->size ? 0 : length < f->size - offset ? length : (uint32_t)(f->size - offset);
+                    fseek(f->fp, (long)(f->base + offset), SEEK_SET);
+                    done = (uint32_t)fread(dp, 1, n, f->fp);
                 } else {
                     /* Synthetische Datei: Nullen liefern (SDK prueft >0 Bytes) */
                     uint32_t avail = (offset < f->size) ? (uint32_t)(f->size - offset) : 0;
@@ -2988,6 +3030,7 @@ static void file_command(Ipc *r, uint32_t *p) {
                 ns->used = 1;
                 ns->size = f->size;
                 ns->virt = f->virt;
+                ns->base = f->base;
                 snprintf(ns->path, sizeof(ns->path), "%s", f->path);
                 if (!f->virt && f->fp != NULL && f->path[0] != 0) {
                     ns->fp = fopen(f->path, "r+b");

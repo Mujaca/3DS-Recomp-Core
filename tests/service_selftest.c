@@ -1,6 +1,7 @@
 /* Schickt Kommandos direkt an die Tabellen-Dienste (runtime/kernel/ipc.h) und
  * prueft Antwort und Gastspeicher. Start: tests/service_test.py */
 #include "ipc.h"
+#include "titles.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -41,7 +42,76 @@ static int all(uint32_t at, uint32_t n, uint8_t v)
 
 static void need(uint32_t n, uint32_t addr) { cmd[0x40] = n << 14 | 2; cmd[0x41] = addr; }
 
-int main(void)
+/* Ordner aus tests/service_test.py: DLC 0004008C00012300, Version 3, Inhalte
+ * 0 (ExeFS "icon" und RomFS), 1 (nur RomFS) und 5 (Datei fehlt) */
+static void check_titles(const char *dir)
+{
+    const uint32_t lo = 0x12300, hi = 0x4008C;
+    char path[600], text[16] = { 0 };
+    uint32_t off, size;
+    FILE *f;
+    titles_init(dir);
+    CHECK(titles_find(0x0004008C00012300u) && !titles_find(0x0004008C00012400u));
+
+    /* zwei Titel gefragt, der zweite fehlt */
+    fresh(); cmd[1] = 1; cmd[2] = 1; cmd[3] = 8 << 4 | 0xA; cmd[4] = 0x8000; cmd[5] = 24 << 4 | 0xC; cmd[6] = BUF;
+    memcpy(g_mem + 0x8000, (uint32_t[]){ lo, hi, 1, 1 }, 16);
+    call(&svc_am, 0x1005, 2, 4);
+    CHECK(cmd[1] == 0 && memcmp(g_mem + BUF, (uint32_t[]){ lo, hi, 0x3000, 0, 3, 0x40 }, 24) == 0);
+    CHECK(all(BUF + 24, 16, 0xEE));
+    fresh(); cmd[1] = 1; cmd[2] = 2; cmd[3] = 16 << 4 | 0xA; cmd[4] = 0x8000; cmd[5] = 48 << 4 | 0xC; cmd[6] = BUF;
+    memcpy(g_mem + 0x8000, (uint32_t[]){ lo, hi, 1, 1 }, 16);
+    call(&svc_am, 0x1005, 2, 4);
+    CHECK(cmd[1] == 0xD8A083FAu);
+
+    fresh(); cmd[1] = 1; cmd[2] = lo; cmd[3] = hi;
+    call(&svc_am, 0x1001, 3, 0);
+    CHECK(cmd[1] == 0 && cmd[2] == 3);
+    /* ab dem zweiten, mehr verlangt als da; dann ein zu kleiner Puffer; dann hinter dem Ende */
+    fresh(); cmd[1] = 9; cmd[2] = 1; cmd[3] = lo; cmd[4] = hi; cmd[5] = 1; cmd[6] = 72 << 4 | 0xC; cmd[7] = BUF;
+    call(&svc_am, 0x1003, 5, 2);
+    CHECK(cmd[1] == 0 && cmd[2] == 2 && g_mem[BUF] == 1 && g_mem[BUF + 24] == 5 && g_mem[BUF + 16] == 3);
+    CHECK(all(BUF + 48, 24, 0) && all(BUF + 72, 16, 0xEE));
+    fresh(); cmd[1] = 9; cmd[2] = 1; cmd[3] = lo; cmd[4] = hi; cmd[5] = 0; cmd[6] = 30 << 4 | 0xC; cmd[7] = BUF;
+    call(&svc_am, 0x1003, 5, 2);
+    CHECK(cmd[2] == 1 && all(BUF + 30, 16, 0xEE));
+    fresh(); cmd[1] = 9; cmd[2] = 1; cmd[3] = lo; cmd[4] = hi; cmd[5] = 0xFFFFFFFFu; cmd[6] = 72 << 4 | 0xC; cmd[7] = BUF;
+    call(&svc_am, 0x1003, 5, 2);
+    CHECK(cmd[1] == 0 && cmd[2] == 0);
+
+    /* einzelne Inhalte: vorhanden, und einer, den es nicht gibt */
+    for (int bad = 0; bad < 2; bad++) {
+        fresh(); cmd[1] = 1; cmd[2] = lo; cmd[3] = hi; cmd[4] = 2; cmd[5] = 4 << 4 | 0xA; cmd[6] = 0x8000;
+        cmd[7] = 48 << 4 | 0xC; cmd[8] = BUF;
+        memcpy(g_mem + 0x8000, (uint16_t[]){ 5, bad ? 2 : 0 }, 4);
+        call(&svc_am, 0x1002, 4, 4);
+        CHECK(cmd[1] == (bad ? 0xD8A083FAu : 0u) && g_mem[BUF] == 5 && all(BUF + 48, 16, 0xEE));
+    }
+
+    fresh(); cmd[1] = lo; cmd[2] = hi; call(&svc_am, 0x1006, 2, 0); CHECK(cmd[2] == 1);
+    fresh(); cmd[1] = 1; cmd[2] = lo; cmd[3] = hi; cmd[4] = 0; cmd[5] = 24 << 4 | 0xC; cmd[6] = BUF;
+    call(&svc_am, 0x1007, 4, 2);
+    CHECK(cmd[1] == 0 && cmd[2] == 1 && memcmp(g_mem + BUF, (uint32_t[]){ lo, hi }, 8) == 0);
+
+    /* Bereiche in den Inhalten */
+    CHECK(titles_region(0x0004008C00012300u, 1, NULL, path, sizeof(path), &off, &size));
+    f = fopen(path, "rb");
+    CHECK(f && fseek(f, (long)off, SEEK_SET) == 0 && fread(text, 1, 7, f) == 7 && strcmp(text, "INHALT1") == 0);
+    if (f) fclose(f);
+    memset(text, 0, sizeof(text));
+    CHECK(titles_region(0x0004008C00012300u, 0, "icon", path, sizeof(path), &off, &size) && size == 4);
+    f = fopen(path, "rb");
+    CHECK(f && fseek(f, (long)off, SEEK_SET) == 0 && fread(text, 1, 4, f) == 4 && strcmp(text, "BILD") == 0);
+    if (f) fclose(f);
+    CHECK(!titles_region(0x0004008C00012300u, 1, "icon", path, sizeof(path), &off, &size));
+    CHECK(!titles_region(0x0004008C00012300u, 0, "logo", path, sizeof(path), &off, &size));
+    CHECK(!titles_region(0x0004008C00012300u, 5, NULL, path, sizeof(path), &off, &size));
+    CHECK(!titles_region(0x0004008C00012400u, 0, NULL, path, sizeof(path), &off, &size));
+    titles_init("gibt/es/nicht");
+    CHECK(!titles_find(0x0004008C00012300u));
+}
+
+int main(int argc, char **argv)
 {
     static const uint16_t name[12] = { 'P', 'L', 'A', 'Y', 'E', 'R' };
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -85,6 +155,8 @@ int main(void)
     fresh(); cmd[1] = 1; cmd[2] = 0x113100; cmd[3] = 0x4008C;
     call(&svc_am, 0x1001, 3, 0);
     CHECK(r.written == 3 && cmd[1] == 0 && cmd[2] == 0);
+
+    if (argc > 1) check_titles(argv[1]);
 
     /* StreetPass: Prozess-Id vor dem Puffer, keine Daten; Handles bleiben gleich */
     fresh(); cmd[1] = 0x60; cmd[2] = 0x113100; cmd[3] = 2; cmd[4] = 0x12; cmd[5] = 0x20; cmd[6] = 7;

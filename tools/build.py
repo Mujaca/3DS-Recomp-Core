@@ -28,7 +28,7 @@ RUNTIME = os.path.join(ROOT, "runtime")
 # Alle Runtime-Quellen. Neue Dateien hier eintragen.
 SOURCES = [
     "main.c", "cpu/arm_cpu.c", "cpu/arm_trace.c", "cpu/arm_hooks.c",
-    "kernel/hle.c", "kernel/ipc.c", "kernel/svc_online.c", "kernel/svc_title.c",
+    "kernel/hle.c", "kernel/ipc.c", "kernel/svc_online.c", "kernel/svc_title.c", "kernel/titles.c",
     "kernel/fs_archive.c", "kernel/romfs_overlay.c",
     "modding/lua_host.c", "modding/mod_hooks.c",
     "gpu/gpu.c", "gpu/hw_d3d11.c", "gpu/hw_present.c", "gpu/hw_upscale.c", "gpu/vk_d3d.c", "gpu/imgc.c",
