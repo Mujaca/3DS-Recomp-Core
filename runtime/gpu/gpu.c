@@ -32,7 +32,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <fenv.h>
-#include <emmintrin.h>
+#include "simd.h"
 
 /* Host-Threads fuer das parallele Rasterisieren grosser Dreiecke. */
 #define WIN32_LEAN_AND_MEAN

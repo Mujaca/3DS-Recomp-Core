@@ -1,5 +1,5 @@
 /* Fenster, Maus, Tastatur, Zwischenablage und Gamepad ueber SDL3 (Linux,
- * spaeter macOS), siehe ../platform/window_host.h. Gegenstueck zu
+ * macOS), siehe ../platform/window_host.h. Gegenstueck zu
  * window_win32.c. */
 #include "window_host.h"
 #include "font.h"
@@ -13,6 +13,12 @@
 #include <unistd.h>
 
 #include "vk_surface.h"
+
+#ifdef __APPLE__
+#define KMOD_CMD (SDL_KMOD_CTRL | SDL_KMOD_GUI)         /* Cmd+V wie Strg+V */
+#else
+#define KMOD_CMD SDL_KMOD_CTRL
+#endif
 
 typedef struct {
     SDL_Window *w;
@@ -65,7 +71,7 @@ static int start(void)
 
 static const char *const *vk_exts(uint32_t *n)
 {
-    if (!start() || !S->Vulkan_LoadLibrary(NULL)) return NULL;
+    if (!start() || !S->Vulkan_LoadLibrary(vk_lib_path)) return NULL;
     return S->Vulkan_GetInstanceExtensions(n);
 }
 
@@ -277,7 +283,7 @@ int host_pump(void)
                 if (vk && h) win_on_key(h, vk, down, e.key.repeat);
                 /* Steuerzeichen liefert Windows als Text, SDL nicht. */
                 if (down && (vk == VK_BACK || vk == VK_RETURN || vk == VK_ESCAPE || vk == VK_TAB)) win_on_char(vk);
-                else if (down && (e.key.mod & SDL_KMOD_CTRL) && vk >= 'A' && vk <= 'Z') win_on_char(vk - 'A' + 1);
+                else if (down && (e.key.mod & KMOD_CMD) && vk >= 'A' && vk <= 'Z') win_on_char(vk - 'A' + 1);
                 break;
             }
             case SDL_EVENT_MOUSE_MOTION:

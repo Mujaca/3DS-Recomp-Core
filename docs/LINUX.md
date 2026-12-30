@@ -1,8 +1,8 @@
 # Linux
 
 Derselbe Code laeuft als natives Linux-Programm: Vulkan zeichnet, SDL3 stellt
-Fenster, Ton, Tastatur, Maus und Gamepad. Der Mac soll spaeter denselben Weg
-nehmen.
+Fenster, Ton, Tastatur, Maus und Gamepad. Der Mac nimmt denselben Weg:
+[MACOS.md](MACOS.md).
 
 ## Bauen
 
@@ -69,5 +69,3 @@ Vollbild, getrennte Fenster, Optionsmenue, Ton, Funk, `ws://` und `wss://`.
 * `prepare.py` und `build.py` direkt unter Linux sind ungetestet.
 * Wayland: Programme duerfen ihr Fenster nicht selbst verschieben; die
   gemerkte Lage getrennter Fenster gilt dort nicht.
-* Mac: ARM64 (SSE in `gpu/gpu.c`), Speicherseiten von 16 KB (`g_page` in
-  `gpu/hw_d3d11.c`), Vulkan ueber MoltenVK, Flaeche ueber SDL ist fertig.

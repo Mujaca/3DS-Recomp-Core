@@ -1,6 +1,6 @@
 # 3DS Recomp Core
 
-The shared core for native Windows and Linux ports of Nintendo 3DS games built by
+The shared core for native Windows, Linux and macOS ports of Nintendo 3DS games built by
 **static recompilation** – no emulator at runtime. A game's ARM11 code is
 translated ahead of time into C (`tools/recomp`), and the runtime (`runtime/`)
 provides the 3DS kernel, system services, the PICA200 GPU (software rasterizer
@@ -55,7 +55,9 @@ What the runtime offers to every port:
 
 * Windows 10/11 (x64), a GPU with Direct3D 11, **or**
 * Linux (x64) with Vulkan 1.3 and SDL 3, see [`docs/LINUX.md`](docs/LINUX.md);
-  tested in WSL so far, not yet on a real Linux GPU
+  tested in WSL so far, not yet on a real Linux GPU, **or**
+* macOS (Apple Silicon) with MoltenVK and SDL 3, see [`docs/MACOS.md`](docs/MACOS.md);
+  **builds, but has not run on a real Mac yet** (the ARM64 code is tested in an emulator)
 * Python 3.10+
 * A **decrypted** dump of your own cartridge (`.3ds`, e.g. made with GodMode9
   on your own console)
@@ -84,6 +86,7 @@ A game folder contains
 python tools/prepare.py --game <game folder>   # extract your dump
 python tools/build.py --game <game folder>     # recompile + compile -> out/port.exe
 python tools/build.py --game <game folder> --target linux    # -> out/port
+python tools/build.py --game <game folder> --target macos    # -> out/port-mac
 ```
 
 The first build takes a few minutes. `out/` and `build/` in the game folder
@@ -102,7 +105,7 @@ runtime/gpu/       PICA200 (software rasterizer, D3D11/Vulkan renderer), texture
 runtime/audio/     DSP emulation (HLE), audio output
 runtime/net/       local wireless, relay connection
 runtime/platform/  window, input, options menu
-runtime/posix/     everything Linux needs instead of Win32 (SDL3)
+runtime/posix/     what Linux and macOS need instead of Win32 (SDL3)
 runtime/modding/   mod Lua host and function hooks
 third_party/       vendored Lua 5.4 sources, Vulkan and SDL3 headers
 tests/             recompiler, GPU, audio and runtime self-tests

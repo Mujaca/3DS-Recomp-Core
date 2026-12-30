@@ -1,5 +1,5 @@
-/* Der Teil der Win32-Schnittstelle, den die Runtime benutzt, fuer Linux (und
- * spaeter macOS). Nur im Suchpfad, wenn nicht fuer Windows gebaut wird
+/* Der Teil der Win32-Schnittstelle, den die Runtime benutzt, fuer Linux und
+ * macOS. Nur im Suchpfad, wenn nicht fuer Windows gebaut wird
  * (tools/build.py --target); Umsetzung in ../win32.c, siehe docs/LINUX.md.
  *
  * Pfade: die Runtime schreibt sie mit '\\'. Alle Dateifunktionen hier und die
@@ -307,8 +307,8 @@ int px_mkdir(const char *path);
 #define _wcsdup wcsdup
 #define _fileno fileno
 #define _snwprintf swprintf
-#define _chsize_s(fd, n) ftruncate((fd), (n))
-int ftruncate(int fd, long n);
+#define _chsize_s(fd, n) px_truncate((fd), (n))
+int px_truncate(int fd, int64_t n);
 
 /* ---- virtuelle Tastencodes (port.ini, Optionsmenue) ---- */
 enum {

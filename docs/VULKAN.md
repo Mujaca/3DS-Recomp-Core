@@ -56,5 +56,5 @@ Uebersetzer runden verschieden).
 ## Linux und Mac
 
 Unter Linux ist Vulkan der einzige Hardware-Renderer; das Fenster liefert die
-Flaeche ueber `vk_surface.h`. Alles Weitere und was fuer den Mac fehlt:
-[LINUX.md](LINUX.md).
+Flaeche ueber `vk_surface.h`. Der Mac nimmt
+MoltenVK. Alles Weitere: [LINUX.md](LINUX.md), [MACOS.md](MACOS.md).

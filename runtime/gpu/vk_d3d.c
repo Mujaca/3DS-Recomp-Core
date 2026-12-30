@@ -27,13 +27,14 @@
 #include "vk_surface.h"
 #define VK_DLL "libvulkan.so.1"
 #define VK_SURF(X)
+const char *vk_lib_path;
 const char *const *(*vk_exts_fn)(uint32_t *n);
 int (*vk_surface_fn)(void *instance, void *hwnd, uint64_t *surface);
 #endif
 #include "vk_spirv.h"
 
 /* ---- Vulkan-Funktionen -------------------------------------------------- */
-#define VK_GLOBAL(X) X(CreateInstance) X(EnumerateInstanceLayerProperties) X(EnumerateInstanceVersion)
+#define VK_GLOBAL(X) X(CreateInstance) X(EnumerateInstanceLayerProperties) X(EnumerateInstanceExtensionProperties) X(EnumerateInstanceVersion)
 #define VK_INST(X) X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) \
     X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceMemoryProperties) \
     X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceFormatProperties) \
@@ -236,6 +237,7 @@ static struct {
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mp;
     int d24s8;                  /* sonst D32S8 */
+    int port;                   /* VK_KHR_portability_subset (Mac) */
     int alive, lost, valid, log;
     ID3D11Device *device;
     Ctx *imm;
@@ -2171,6 +2173,55 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL on_message(VkDebugUtilsMessageSeverityFlag
     return VK_FALSE;
 }
 
+/* Mac: Vulkan ist dort MoltenVK. Erst neben dem Programm, dann Homebrew; der
+ * Weg geht an SDL weiter, damit beide dieselbe Bibliothek nehmen. HLE_VKLIB
+ * setzt einen anderen (z. B. libvulkan.1.dylib des Vulkan SDK). */
+static HMODULE load_vulkan(void)
+{
+#ifdef __APPLE__
+    static const char *const names[] = { "libMoltenVK.dylib", "libvulkan.1.dylib" };
+    static const char *const dirs[] = { "", "/opt/homebrew/lib/", "/usr/local/lib/" };
+    static char path[MAX_PATH * 2];
+    const char *e = getenv("HLE_VKLIB");
+    char exe[MAX_PATH], *s;
+    size_t i, k;
+    HMODULE m;
+    /* Metal darf sonst Gleitkommaregeln lockern; die Shader rechnen genau. */
+    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
+    setenv("MVK_CONFIG_LOG_LEVEL", "2", 0);     /* Fehler und Warnungen */
+    vk_lib_path = path;
+    if (e && *e) { snprintf(path, sizeof(path), "%s", e); return LoadLibraryA(path); }
+    if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) exe[0] = 0;
+    for (s = exe; *s; s++) if (*s == '\\') *s = '/';
+    if ((s = strrchr(exe, '/')) != NULL) s[1] = 0;
+    for (i = 0; i < 3; i++)
+        for (k = 0; k < 2; k++) {
+            snprintf(path, sizeof(path), "%s%s", i == 0 ? exe : dirs[i], names[k]);
+            if ((m = LoadLibraryA(path)) != NULL) return m;
+        }
+    vk_lib_path = NULL;
+    fprintf(stderr, "[vulkan] MoltenVK nicht gefunden (brew install molten-vk)\n");
+    return NULL;
+#else
+    return LoadLibraryA(VK_DLL);
+#endif
+}
+
+/* Vulkan auf einer anderen Schnittstelle (MoltenVK) meldet, was ihr fehlt.
+ * Aus vulkan_beta.h; alles Vorhandene einschalten. */
+#define PORT_ENUM_EXT "VK_KHR_portability_enumeration"
+#define PORT_SUBSET_EXT "VK_KHR_portability_subset"
+typedef struct { VkStructureType sType; void *pNext; VkBool32 f[15]; } PortFeatures;
+#define PORT_FEATURES_TYPE ((VkStructureType)1000163000)
+#define PORT_SWIZZLE 3          /* imageViewFormatSwizzle */
+
+static int has_ext(const VkExtensionProperties *x, uint32_t n, const char *name)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) if (strcmp(x[i].extensionName, name) == 0) return 1;
+    return 0;
+}
+
 static int load_instance(void)
 {
     static const char *layer = "VK_LAYER_KHRONOS_validation";
@@ -2181,7 +2232,7 @@ static int load_instance(void)
     VkDebugUtilsMessengerCreateInfoEXT dc = { VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
     uint32_t ver = VK_API_VERSION_1_0;
     const char *e = getenv("HLE_VKVALID");      /* Pruefschicht des Vulkan SDK */
-    V.dll = LoadLibraryA(VK_DLL);
+    V.dll = load_vulkan();
     if (!V.dll) return 0;
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(V.dll, "vkGetInstanceProcAddr");
     if (!vkGetInstanceProcAddr) return 0;
@@ -2203,6 +2254,20 @@ static int load_instance(void)
         for (i = 0; x && i < k && nx < 11; i++) if (strcmp(x[i], exts[0]) != 0) exts[nx++] = x[i];
     }
 #endif
+    {
+        uint32_t n = 0;
+        VkExtensionProperties *x;
+        vkEnumerateInstanceExtensionProperties(NULL, &n, NULL);
+        x = (VkExtensionProperties *)calloc(n + 1u, sizeof(*x));
+        if (x) vkEnumerateInstanceExtensionProperties(NULL, &n, x);
+        if (x && nx < 11 && has_ext(x, n, PORT_ENUM_EXT)) {     /* sonst verschweigt der Lader solche Treiber */
+            uint32_t i;
+            for (i = 0; i < nx && strcmp(exts[i], PORT_ENUM_EXT) != 0; i++) {}
+            if (i == nx) exts[nx++] = PORT_ENUM_EXT;
+            ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        }
+        free(x);
+    }
     ci.enabledExtensionCount = nx;
     ci.ppEnabledExtensionNames = exts;
     V.valid = e && *e && *e != '0';
@@ -2240,7 +2305,7 @@ static int pick_device(void)
         VkPhysicalDeviceProperties p;
         VkQueueFamilyProperties q[16];
         VkExtensionProperties *x;
-        uint32_t nq = 16, nx = 0, score, fam = 99, push = 0;
+        uint32_t nq = 16, nx = 0, score, fam = 99, push, port;
         vkGetPhysicalDeviceProperties(pd[i], &p);
         if (p.apiVersion < VK_API_VERSION_1_3) continue;
         vkGetPhysicalDeviceQueueFamilyProperties(pd[i], &nq, q);
@@ -2251,12 +2316,13 @@ static int pick_device(void)
         x = (VkExtensionProperties *)calloc(nx + 1u, sizeof(*x));
         if (!x) return 0;
         vkEnumerateDeviceExtensionProperties(pd[i], NULL, &nx, x);
-        for (j = 0; j < nx; j++) push |= strcmp(x[j].extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0;
+        push = (uint32_t)has_ext(x, nx, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+        port = (uint32_t)has_ext(x, nx, PORT_SUBSET_EXT);
         free(x);
         if (!push) continue;
         score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 4u :
                 p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 3u : 2u;
-        if (score > best) { best = score; V.pd = pd[i]; V.props = p; V.qf = fam; }
+        if (score > best) { best = score; V.pd = pd[i]; V.props = p; V.qf = fam; V.port = (int)port; }
     }
     if (!best) fprintf(stderr, "[vulkan] keine passende Grafikkarte (Vulkan 1.3 mit push_descriptor)\n");
     return best != 0;
@@ -2265,7 +2331,8 @@ static int pick_device(void)
 static int make_device(void)
 {
     static const float prio = 1.0f;
-    const char *exts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+    const char *exts[3] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, PORT_SUBSET_EXT };
+    PortFeatures pf = { PORT_FEATURES_TYPE };
     VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     VkDeviceCreateInfo ci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     VkPhysicalDeviceFeatures2 have = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
@@ -2276,12 +2343,16 @@ static int make_device(void)
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     VkFormatProperties fp;
     have.pNext = &h12; h12.pNext = &h13;
+    if (V.port) h13.pNext = &pf;
     vkGetPhysicalDeviceFeatures2(V.pd, &have);
+    if (V.port && !pf.f[PORT_SWIZZLE])
+        fprintf(stderr, "[vulkan] %s: Stencil laesst sich nicht lesen\n", V.props.deviceName);
     if (!h13.dynamicRendering || !h13.synchronization2 || !h12.timelineSemaphore || !have.features.depthClamp) {
         fprintf(stderr, "[vulkan] %s: noetige Funktionen fehlen\n", V.props.deviceName);
         return 0;
     }
     f.pNext = &f12; f12.pNext = &f13;
+    if (V.port) { pf.pNext = NULL; f13.pNext = &pf; }   /* so wie gemeldet */
     f.features.robustBufferAccess = have.features.robustBufferAccess;
     f.features.depthClamp = VK_TRUE;
     f.features.shaderStorageImageExtendedFormats = have.features.shaderStorageImageExtendedFormats;
@@ -2298,7 +2369,7 @@ static int make_device(void)
     ci.pNext = &f;
     ci.queueCreateInfoCount = 1;
     ci.pQueueCreateInfos = &qi;
-    ci.enabledExtensionCount = 2;
+    ci.enabledExtensionCount = V.port ? 3u : 2u;
     ci.ppEnabledExtensionNames = exts;
     if (!ok(vkCreateDevice(V.pd, &ci, NULL, &V.dev), "vkCreateDevice")) { V.dev = VK_NULL_HANDLE; return 0; }
 #define G(N) if (!(vk##N = (PFN_vk##N)(void *)vkGetDeviceProcAddr(V.dev, "vk" #N))) \
@@ -2535,6 +2606,11 @@ static int chain_make(VkdChain *c, int w, int h)
     /* Wie DXGI ohne Warten: immer das neueste Bild, ohne Zerreissen */
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     for (i = 0; i < np; i++) if (pm[i] == VK_PRESENT_MODE_MAILBOX_KHR) ci.presentMode = pm[i];
+#ifdef __APPLE__
+    /* MAILBOX kennt der Mac nicht. IMMEDIATE wartet auch nicht, und im
+       Fenster setzt macOS das Bild ohnehin ohne Zerreissen zusammen. */
+    for (i = 0; i < np; i++) if (pm[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) ci.presentMode = pm[i];
+#endif
     ci.surface = c->surf;
     ci.minImageCount = cap.minImageCount + 1u > 3u ? cap.minImageCount + 1u : 3u;
     if (cap.maxImageCount && ci.minImageCount > cap.maxImageCount) ci.minImageCount = cap.maxImageCount;

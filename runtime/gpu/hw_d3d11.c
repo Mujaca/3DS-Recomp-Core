@@ -7161,6 +7161,8 @@ void hw_set_guest_alias(unsigned char *base, unsigned char *alias, size_t size)
     hw_lock_enter();
     GetSystemInfo(&si);
     if (si.dwPageSize != 0u) g_page = si.dwPageSize;
+    /* Test auf anderen Rechnern: Seiten wie auf dem Mac (HLE_PAGE=16384) */
+    if (getenv("HLE_PAGE") && atoi(getenv("HLE_PAGE")) == 16384) g_page = 16384;
     g_gm_base = base;
     g_gm_alias = alias;
     g_gm_size = size;

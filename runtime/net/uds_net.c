@@ -165,7 +165,7 @@ static struct sockaddr_in port_addr(int port) {
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = htons((u_short)port);
+    a.sin_port = htons((uint16_t)port);
     return a;
 }
 

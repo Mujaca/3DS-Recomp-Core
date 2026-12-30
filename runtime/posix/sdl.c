@@ -26,7 +26,11 @@ static void load(void)
         m = LoadLibraryA(path);
     }
     for (i = 0; !m && i < sizeof(names) / sizeof(names[0]); i++) m = LoadLibraryA(names[i]);
+#if defined(__APPLE__)
+    if (!m) { printf("[sdl] SDL3 nicht gefunden (brew install sdl3)\n"); return; }
+#else
     if (!m) { printf("[sdl] SDL3 nicht gefunden (Debian: Paket libsdl3-0)\n"); return; }
+#endif
     g_ok = 1;
 #define X(n) if ((g_fn.n = (__typeof__(&SDL_##n))GetProcAddress(m, "SDL_" #n)) == NULL) { \
         printf("[sdl] SDL_" #n " fehlt\n"); g_ok = 0; }

@@ -13,7 +13,9 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#if defined(__linux__)
 #include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +49,13 @@ static int cond_until(pthread_cond_t *c, pthread_mutex_t *m, int64_t end)
     if (left <= 0) return 0;
     t = ts_of(left);
     return pthread_cond_timedwait_relative_np(c, m, &t) != ETIMEDOUT;
+#elif !defined(__GLIBC__)            /* musl kennt nur die Uhrzeit */
+    int64_t left = end - now_ns();
+    struct timespec t;
+    if (left <= 0) return 0;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t = ts_of((int64_t)t.tv_sec * NS + t.tv_nsec + left);
+    return pthread_cond_timedwait(c, m, &t) != ETIMEDOUT;
 #else
     struct timespec t = ts_of(end);
     return pthread_cond_clockwait(c, m, CLOCK_MONOTONIC, &t) != ETIMEDOUT;
@@ -357,6 +366,13 @@ BOOL SetThreadPriority(HANDLE t, int prio)
     if (!tid)
         for (i = 0; i < 100 && !(tid = __atomic_load_n(&((Obj *)t)->tid, __ATOMIC_ACQUIRE)); i++) Sleep(1);
     return tid && setpriority(PRIO_PROCESS, (id_t)tid, prio < 0 ? 5 : prio > 0 ? -5 : 0) == 0;
+#elif defined(__APPLE__)
+    struct sched_param sp = { 0 };
+    int pol = SCHED_OTHER;
+    pthread_t th = t == GetCurrentThread() ? pthread_self() : ((Obj *)t)->thread;
+    if (pthread_getschedparam(th, &pol, &sp) != 0) return FALSE;
+    sp.sched_priority = prio < 0 ? 20 : prio > 0 ? 45 : 31;     /* 31 = Vorgabe von macOS */
+    return pthread_setschedparam(th, pol, &sp) == 0;
 #else
     (void)t; (void)prio;
     return FALSE;
@@ -571,6 +587,41 @@ SIZE_T VirtualQuery(LPCVOID p, MEMORY_BASIC_INFORMATION *out, SIZE_T n)
     return n;
 }
 
+/* Stand des Threads aus dem Signal: Befehl, Stapel, Schreibzugriff? */
+#if defined(__aarch64__)
+#define ESR_WNR(e) ((ULONG_PTR)((e) >> 6) & 1u)     /* Datenzugriff: "Write not Read" */
+#endif
+static void fault_info(const void *uc, CONTEXT *c, ULONG_PTR *wr)
+{
+#if defined(__linux__) && defined(__x86_64__)
+    const ucontext_t *u = (const ucontext_t *)uc;
+    *wr = (ULONG_PTR)(u->uc_mcontext.gregs[REG_ERR] >> 1) & 1u;
+    c->Rip = (DWORD64)u->uc_mcontext.gregs[REG_RIP];
+    c->Rsp = (DWORD64)u->uc_mcontext.gregs[REG_RSP];
+#elif defined(__linux__) && defined(__aarch64__)
+    /* Liste von Saetzen { Kennung, Laenge, Inhalt }, einer davon mit ESR */
+    const ucontext_t *u = (const ucontext_t *)uc;
+    const uint8_t *p = (const uint8_t *)u->uc_mcontext.__reserved, *end = p + sizeof(u->uc_mcontext.__reserved);
+    c->Rip = u->uc_mcontext.pc;
+    c->Rsp = u->uc_mcontext.sp;
+    while (p + 16 <= end) {
+        uint32_t h[2];
+        uint64_t esr;
+        memcpy(h, p, sizeof(h));
+        if (h[0] == 0u || h[1] < 16u) break;
+        if (h[0] == 0x45535201u) { memcpy(&esr, p + 8, sizeof(esr)); *wr = ESR_WNR(esr); break; }
+        p += h[1];
+    }
+#elif defined(__APPLE__) && defined(__aarch64__)
+    const ucontext_t *u = (const ucontext_t *)uc;
+    *wr = ESR_WNR(u->uc_mcontext->__es.__esr);
+    c->Rip = (DWORD64)__darwin_arm_thread_state64_get_pc(u->uc_mcontext->__ss);
+    c->Rsp = (DWORD64)__darwin_arm_thread_state64_get_sp(u->uc_mcontext->__ss);
+#else
+    (void)uc; (void)c; (void)wr;
+#endif
+}
+
 /* ---- Zugriffsfehler: der Handler laeuft im betroffenen Thread, wie unter
  * Windows. Der Fehler entsteht im Gastspeicher, nie mitten in libc. ---- */
 static PVECTORED_EXCEPTION_HANDLER g_veh;
@@ -588,17 +639,8 @@ static void on_signal(int sig, siginfo_t *si, void *uc)
     r.ExceptionCode = sig == SIGSEGV || sig == SIGBUS ? EXCEPTION_ACCESS_VIOLATION : 0xC0000000u | (DWORD)sig;
     r.NumberParameters = 2;
     r.ExceptionInformation[1] = (ULONG_PTR)si->si_addr;
-#if defined(__linux__) && defined(__x86_64__)
-    {
-        const ucontext_t *u = (const ucontext_t *)uc;
-        r.ExceptionInformation[0] = (ULONG_PTR)(u->uc_mcontext.gregs[REG_ERR] >> 1) & 1u;
-        c.Rip = (DWORD64)u->uc_mcontext.gregs[REG_RIP];
-        c.Rsp = (DWORD64)u->uc_mcontext.gregs[REG_RSP];
-        r.ExceptionAddress = (PVOID)(uintptr_t)c.Rip;
-    }
-#else
-    (void)uc;
-#endif
+    fault_info(uc, &c, &r.ExceptionInformation[0]);
+    r.ExceptionAddress = (PVOID)(uintptr_t)c.Rip;
     if ((sig == SIGSEGV || sig == SIGBUS) && g_veh && g_veh(&ep) == EXCEPTION_CONTINUE_EXECUTION) {
         errno = saved;
         return;
@@ -675,6 +717,8 @@ FILE *_wfopen(const wchar_t *path, const wchar_t *mode)
     m[i] = 0;
     return px_wide(path, b) ? fopen(b, m) : NULL;
 }
+
+int px_truncate(int fd, int64_t n) { return ftruncate(fd, (off_t)n); }
 
 int px_mkdir(const char *path)
 {

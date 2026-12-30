@@ -24,6 +24,7 @@ void win_on_paint(void *w) { (void)w; }
 void win_on_blur(void *w) { (void)w; add("blur "); }
 int win_cursor_mode(void) { return 0; }
 int win_is_pane(void *w) { (void)w; return 1; }
+const char *vk_lib_path;
 const char *const *(*vk_exts_fn)(uint32_t *n);
 int (*vk_surface_fn)(void *inst, void *hwnd, uint64_t *s);
 

@@ -84,7 +84,7 @@ static void garbage(void) {
         len = 1 + (int)(x >> 8) % (int)sizeof(b);
         if (i & 1) { memcpy(b, "UDS1", 4); b[4] = (uint8_t)(1 + i / 2 % 9); b[5] = 0; }
         if (i % 4 == 3) len = 32 + (int)sizeof(UdsBeacon);
-        a.sin_port = htons((u_short)(base + i % 4));
+        a.sin_port = htons((uint16_t)(base + i % 4));
         sendto(s, (char *)b, len, 0, (struct sockaddr *)&a, sizeof(a));
         if (i % 64 == 0) Sleep(1);
     }
@@ -246,8 +246,12 @@ int main(int argc, char **argv) {
             uds_send(a, 3, 1, &i, 4);
 #ifndef _WIN32
             /* Linux begrenzt den Empfangspuffer (net.core.rmem_max) auf
-               wenige hundert Pakete; so dicht sendet kein Spiel. */
-            if ((i & 63u) == 63u) Sleep(1);
+               wenige hundert Pakete; so dicht sendet kein Spiel. Also nie
+               mehr als 64 unterwegs, auch wenn der Rechner ausgelastet ist. */
+            for (int t = 0; t < 1000 && (int)i - got >= 64; t++) {
+                while (pull(b, (char *)&v, &src) == 4) { order &= v == (uint32_t)got; got++; }
+                if ((int)i - got >= 64) Sleep(1);
+            }
 #endif
             while (pull(b, (char *)&v, &src) == 4) { order &= v == (uint32_t)got; got++; }
         }

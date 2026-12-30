@@ -16,6 +16,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0          /* macOS: SIGPIPE ist ohnehin aus (win32.c) */
+#endif
+
 enum { H_SESSION, H_CONN, H_SOCK };
 
 typedef struct Net {

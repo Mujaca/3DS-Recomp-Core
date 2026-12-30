@@ -39,7 +39,16 @@ SOURCES = [
 WIN_ONLY = ["platform/window_win32.c", "platform/logtee.c"]
 POSIX = ["posix/win32.c", "posix/window_sdl.c", "posix/logtee.c", "posix/sdl.c", "posix/font.c", "posix/winhttp.c"]
 # --target: zig-Ziel. glibc 2.31: laeuft ab Debian 11, Ubuntu 20.04, SteamOS 3.
-TARGETS = {"windows": None, "linux": "x86_64-linux-gnu.2.31"}
+# macos: Apple Silicon (docs/MACOS.md). linux-arm64 dient auch als Probe fuer
+# den ARM-Code, die ohne Mac laeuft.
+TARGETS = {"windows": None, "linux": "x86_64-linux-gnu.2.31", "linux-arm64": "aarch64-linux-gnu.2.31",
+           "macos": "aarch64-macos.12.0"}
+# Name unter out/ (--exe ueberstimmt)
+OUTPUT = {"windows": "port.exe", "linux": "port", "linux-arm64": "port-arm64", "macos": "port-mac"}
+# Auf ARM rechnen und ordnen wie auf x86: a*b+c nicht zusammenfassen (sonst
+# weichen Gleitkommawerte ab), volatile mit Acquire/Release (die Runtime reicht
+# damit Werte zwischen Threads weiter), char mit Vorzeichen.
+ARM_FLAGS = ["-ffp-contract=off", "-fms-volatile", "-fsigned-char"]
 INCLUDES = ["", "cpu", "kernel", "gpu", "audio", "platform", "modding", "net"]
 
 # Lua 5.4.7 (third_party/README.md): nur Kern + Sandbox-Bibliotheken.
@@ -81,7 +90,8 @@ def target_flags(target):
     posix/include, d3d11.h und Verwandte aus zigs MinGW-Headern, aber erst nach
     den Systemheadern."""
     px = os.path.join(RUNTIME, "posix")
-    return ["-target", TARGETS[target], "-std=gnu11", "-I", os.path.join(px, "include"), "-I", px,
+    return ["-target", TARGETS[target]] + (ARM_FLAGS if TARGETS[target].startswith("aarch64") else []) + [
+            "-std=gnu11", "-I", os.path.join(px, "include"), "-I", px,
             "-I", os.path.join(ROOT, "third_party"),
             "-idirafter", os.path.join(os.path.dirname(zig()), "lib", "libc", "include", "any-windows-any")]
 
@@ -257,8 +267,8 @@ def main():
     ap.add_argument("--no-gen", action="store_true")
     ap.add_argument("--exe", help="Ausgabedatei statt <spielordner>/out/port.exe "
                     "(z. B. waehrend das Spiel laeuft)")
-    ap.add_argument("--target", choices=sorted(TARGETS), default="windows" if os.name == "nt" else "linux",
-                    help="linux: baut <spielordner>/out/port (auch von Windows aus)")
+    ap.add_argument("--target", choices=sorted(TARGETS), default={"nt": "windows"}.get(os.name, "macos" if sys.platform == "darwin" else "linux"),
+                    help="z. B. linux: baut <spielordner>/out/port (geht von jedem System aus)")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 4) - 2)))
     a = ap.parse_args()
     t0 = time.time()
@@ -305,7 +315,7 @@ def main():
                     Headers(RUNTIME, LUA_DIR, port))
     t2 = time.time()
     exe = (os.path.abspath(a.exe) if a.exe else
-           os.path.join(game_dir, "out", "port.exe" if a.target == "windows" else "port"))
+           os.path.join(game_dir, "out", OUTPUT[a.target]))
     link = icon(game_dir, build) + LIBS if a.target == "windows" else \
         ["-target", TARGETS[a.target], "-lm", "-ldl", "-lpthread", "-rdynamic"]
     p = subprocess.run([zig(), "cc"] + [j[1] for j in jobs] + ["-o", exe] + link,

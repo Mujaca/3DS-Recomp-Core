@@ -11,6 +11,7 @@
  */
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 
@@ -163,10 +164,9 @@ int main(void) {
     unsigned char buf[4] = {0, 0, 0, 0};
     unsigned char *cfg, *st;
 
-    g_mem = (unsigned char *)VirtualAlloc(NULL, mem_size, MEM_RESERVE | MEM_COMMIT,
-                                          PAGE_READWRITE);
+    g_mem = (unsigned char *)calloc(1, mem_size);
     if (g_mem == NULL) {
-        printf("VirtualAlloc fehlgeschlagen\n");
+        printf("kein Speicher\n");
         return 1;
     }
     audio_dsp_init(g_mem, mem_size);
@@ -329,7 +329,7 @@ int main(void) {
 
     thread_frames_only_via_scheduler();
 
-    VirtualFree(g_mem, 0, MEM_RELEASE);
+    free(g_mem);
     if (g_fail) {
         printf("%d FEHLER\n", g_fail);
         return 1;
