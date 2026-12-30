@@ -30,7 +30,8 @@ have libMoltenVK.dylib || have libvulkan.1.dylib || fail "MoltenVK fehlt. Im Ter
 """
 START = HEAD + """exec ./out/port-mac "$@"
 """
-TEST = HEAD + """rm -rf mac-test; mkdir mac-test
+TEST = HEAD + """export MVK_CONFIG_LOG_LEVEL=2
+rm -rf mac-test; mkdir mac-test
 { sw_vers; sysctl -n machdep.cpu.brand_string hw.pagesize; ls -l /opt/homebrew/opt 2>/dev/null | grep -iE "molten|sdl3"; } > mac-test/system.txt 2>&1
 if [ -d test ]; then
     echo "Selbsttests ..."

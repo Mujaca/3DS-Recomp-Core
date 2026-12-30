@@ -2189,7 +2189,7 @@ static HMODULE load_vulkan(void)
     HMODULE m;
     /* Metal darf sonst Gleitkommaregeln lockern; die Shader rechnen genau. */
     setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
-    setenv("MVK_CONFIG_LOG_LEVEL", "2", 0);     /* Fehler und Warnungen */
+    setenv("MVK_CONFIG_LOG_LEVEL", "1", 0);     /* Fehler; 2 auch Warnungen, die sind harmlos und viele */
     vk_lib_path = path;
     if (e && *e) { snprintf(path, sizeof(path), "%s", e); return LoadLibraryA(path); }
     if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) exe[0] = 0;

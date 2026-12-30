@@ -6,6 +6,7 @@
  *   bits 16-31 : command_id
  */
 #include "hle.h"
+#include "ipc.h"
 #include "game_config.h"
 #include "fs_archive.h"
 #include "romfs_overlay.h"
@@ -595,15 +596,6 @@ typedef struct {
     int timer_active;        /* Timer: laeuft */
     char name[12];
 } Handle;
-
-typedef struct {
-    uint32_t header;
-    uint32_t cmd;
-    int normal;
-    int translate;
-    uint32_t *buf;
-    int written;     /* Anzahl geschriebener Woerter (inkl. Header) */
-} Ipc;
 
 static ArmCpu *g_cpu = NULL;
 static char g_romfs[512];
@@ -1246,10 +1238,6 @@ static int hs_wait(ArmCpu *c, Handle **objs, int cnt, int wait_all,
 /* ---------- IPC-Schreibzugriffe ---------- */
 
 static void write_u32(ArmCpu *c, uint32_t addr, uint32_t value);
-static void ipc_put(Ipc *r, uint32_t v) {
-    r->buf[r->written++] = v;
-}
-
 static void ipc_put_handle(Ipc *r, uint32_t handle) {
     ipc_put(r, 0x10u);      /* MoveHandle-Deskriptor */
     ipc_put(r, handle);
@@ -1263,7 +1251,7 @@ static void ipc_put_handle(Ipc *r, uint32_t handle) {
  * einem Library-Applet), war das Objekt des Dienstes zerstoert und ein
  * spaeteres Get...Handle lieferte eine verwaiste, inzwischen neu vergebene
  * Nummer (err:f 0xD8E007F7 InvalidHandle). */
-static void ipc_put_handle_copy(Ipc *r, uint32_t handle) {
+void ipc_put_handle_copy(Ipc *r, uint32_t handle) {
     uint32_t out = handle;
     int canon = canonical_slot(handle);
     if (handle != 0 && canon > 0) {
@@ -1283,22 +1271,6 @@ static void ipc_put_handle_copy(Ipc *r, uint32_t handle) {
     }
     ipc_put(r, 0x00u);      /* CopyHandle-Deskriptor */
     ipc_put(r, out);
-}
-
-/* Beginnt eine Antwort. Layout wie Azahar IPC::RequestBuilder:
- *   Wort 0 : Header (wird erst in ipc_finish geschrieben)
- *   Wort 1 : Result
- *   danach : Normal-Parameter
- *   zuletzt: Translate-Parameter (Puffer-/Handle-Deskriptoren)
- * ipc_begin() reserviert nur das Header-Wort; das erste ipc_put() ist
- * deshalb bereits der Result-Slot.  `normal`/`translate` sind Sollwerte
- * (normal inkl. Result, translate inkl. Deskriptor-Woerter). */
-static void ipc_begin(Ipc *r, uint32_t cmd, int normal, int translate) {
-    r->cmd = cmd;
-    r->normal = normal;
-    r->translate = translate;
-    r->written = 1;
-    r->buf[0] = 0;
 }
 
 static void ipc_finish(Ipc *r) {
@@ -1403,6 +1375,10 @@ static void srv_command(Ipc *r, uint32_t *p) {
             }
             break;
         }
+        case 9:     /* Subscribe(Meldung): Result; Meldungen schickt der Port nie */
+        case 10:    /* Unsubscribe */
+            ipc_result(r, 0);
+            break;
         default:
             generic_command(r, SVC_SRV);
             break;
@@ -3930,54 +3906,6 @@ static void errf_command(Ipc *r, uint32_t *p) {
     generic_command(r, SVC_ERRF);
 }
 
-/* cecd:u (StreetPass). Azahar cecd.cpp: Stop, GetCecdState (NdmStatusIdle),
- * GetCecInfoEventHandle und GetChangeStateEventHandle (je ein eigenes Event
- * als Copy-Handle). Fehlten diese Antworten, las das Spiel nach dem Speichern
- * Reste des Kommandopuffers als Zustand bzw. Handle und hing in einer
- * Warteschleife (Gast-Frames liefen weiter). */
-static uint32_t g_cecd_info_ev = 0, g_cecd_state_ev = 0;
-static uint32_t cecd_event(uint32_t *slot, const char *name) {
-    if (*slot == 0u) {
-        uint32_t h = (uint32_t)alloc_handle(SVC_OTHER, name);
-        Handle *hh = get_handle(h);
-        if (hh != NULL) {
-            hh->kind = HK_EVENT;
-            hh->reset_type = 0;   /* OneShot */
-            hh->signaled = 0;
-        }
-        *slot = h;
-    }
-    return *slot;
-}
-
-static void cecd_command(Ipc *r, uint32_t *p) {
-    (void)p;
-    switch (r->cmd) {
-        case 0x000C: /* Stop(command): Result */
-            ipc_begin(r, 0x000C, 1, 0);
-            put_result(r);
-            break;
-        case 0x000E: /* GetCecdState: Result + CecdState */
-            ipc_begin(r, 0x000E, 2, 0);
-            put_result(r);
-            ipc_put(r, 1u);   /* NdmStatusIdle */
-            break;
-        case 0x000F: /* GetCecInfoEventHandle: Result + Copy-Handle */
-            ipc_begin(r, 0x000F, 1, 2);
-            put_result(r);
-            ipc_put_handle_copy(r, cecd_event(&g_cecd_info_ev, "cecd-info"));
-            break;
-        case 0x0010: /* GetChangeStateEventHandle: Result + Copy-Handle */
-            ipc_begin(r, 0x0010, 1, 2);
-            put_result(r);
-            ipc_put_handle_copy(r, cecd_event(&g_cecd_state_ev, "cecd-state"));
-            break;
-        default:
-            generic_command(r, SVC_CECD);
-            break;
-    }
-}
-
 static void ptm_command(Ipc *r, uint32_t *p) {
     switch (r->cmd) {
         case 0x0005:   /* GetAdapterState: Result + bool */
@@ -5400,24 +5328,33 @@ result1:
 static void generic_command(Ipc *r, int service) {
     /* Azahar ServiceFrameworkBase::ReportUnimplementedFunction meldet das
        Kommando laut und liefert Header (normal=1, translate=0) mit Result 0. */
-    /* Grenze je Kommando: ein pro Frame gerufenes darf andere nicht verdecken. */
-    static struct { uint32_t key; int n; } seen[256];
-    uint32_t key = 0x80000000u | ((uint32_t)service << 16) | (r->cmd & 0xFFFFu);
-    int slot = 0;
-    while (slot < 255 && seen[slot].key != 0 && seen[slot].key != key) slot++;
-    seen[slot].key = key;
-    if (seen[slot].n < 8) {
-        seen[slot].n++;
-        printf("[ipc] UNIMPLEMENTIERT %s cmd=0x%04X n=%d t=%d",
-               SERVICE_NAMES[service], r->cmd, r->normal, r->translate);
-        for (int i = 0; i < r->normal && i < 12; i++)
-            printf(" p%d=%08X", i, r->buf[1 + i]);
-        printf("\n");
-        fflush(stdout);
-    }
-    ipc_begin(r, r->cmd, 1, 0);
-    put_result(r);
+    ipc_missing(SERVICE_NAMES[service], NULL, r, r->buf + 1);
+    ipc_result(r, 0);
 }
+
+uint32_t hle_new_event(const char *name) {
+    uint32_t h = (uint32_t)alloc_handle(SVC_OTHER, name);
+    Handle *hh = get_handle(h);
+    if (hh != NULL) {
+        hh->kind = HK_EVENT;
+        hh->reset_type = 0;     /* OneShot */
+        hh->signaled = 0;
+    }
+    return h;
+}
+
+void hle_username(uint16_t name[11]) {
+    uint8_t b[0x1C];
+    cfg_write_block(0x000A0000, b, sizeof(b));
+    for (int i = 0; i < 10; i++) name[i] = (uint16_t)(b[i * 2] | b[i * 2 + 1] << 8);
+    name[10] = 0;
+}
+
+/* Dienste mit Tabelle (ipc.h) */
+static const IpcService *const g_table_services[SVC_COUNT] = {
+    [SVC_FRD] = &svc_frd, [SVC_AM] = &svc_am, [SVC_NIM] = &svc_nim,
+    [SVC_CECD] = &svc_cecd, [SVC_SOC] = &svc_soc,
+};
 
 /* ---- nwm::UDS: lokaler Funk (Layouts nach 3dbrew "NWMUDS") --------------- *
  * Uebersetzt nur IPC; Netz, Teilnehmer und Pakete stehen in net/uds_net.c.  */
@@ -5788,9 +5725,6 @@ static void dispatch_ipc(uint32_t handle) {
         case SVC_BOSS:
             boss_command(&r, params);
             break;
-        case SVC_CECD:
-            cecd_command(&r, params);
-            break;
         case SVC_ERRF:
             errf_command(&r, params);
             break;
@@ -5807,7 +5741,8 @@ static void dispatch_ipc(uint32_t handle) {
             y2r_command(&r, params);
             break;
         default:
-            generic_command(&r, service);
+            if (g_table_services[service]) ipc_run(&r, g_table_services[service], c->mem, c->mem_size);
+            else generic_command(&r, service);
             break;
     }
     ipc_finish(&r);
@@ -6442,6 +6377,7 @@ void hle_report(void) {
                       audio_dsp_late_frames(), audio_dsp_dropped_due(),
                       audio_dsp_waited_frames());
     arm_perfmap_report();
+    ipc_report();
     printf("[hle] letzte Ereignisse:\n");
     for (int i = 0; i < HLE_EV_RING; i++) {
         int idx = (g_ev_pos + i) % HLE_EV_RING;
