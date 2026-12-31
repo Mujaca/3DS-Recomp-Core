@@ -20,6 +20,8 @@ typedef struct {
 /* Sprache des Spiels (cfg LanguageBlock: 1 EN, 2 FR, 3 DE, 4 IT, 5 ES); das
  * Menue ist deutsch oder englisch. */
 void opt_init(int language);
+/* Mods im Ordner und ob sie in diesem Lauf an sind (Zeile "Mods"). */
+void opt_mods(int count, int active);
 /* Knopf in einem Bildschirm des Spiels, Mitte cx, cy. Ein Klick darauf oder
  * die X-Taste oeffnet das Menue. */
 enum {

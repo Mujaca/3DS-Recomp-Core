@@ -19,6 +19,9 @@
  *                                Eintraege angehaengt)
  *   mod.ini                      priority = N (hoeher gewinnt), name, ...
  *
+ * romfs/ und fa/ duerfen bis zu drei Ordner tiefer liegen, so passen Mods fuer
+ * Citra und Azahar (load/mods/<Titel-ID>/romfs) unveraendert.
+ *
  * Generisch: keine Dateinamen oder Adressen des Spiels. Ohne wirksame
  * Mod-Datei bleibt das Overlay inaktiv und die Runtime liest das Original.
  */
@@ -33,6 +36,8 @@
  * mindestens eine Mod-Datei wirkt (virtuelles Abbild aktiv), sonst 0. */
 int rfo_init(const char *image_path, uint64_t l3_base, const char *mods_dir);
 int rfo_active(void);
+/* Zahl der Ordner in mods_dir mit romfs/, fa/ oder scripts/main.lua. */
+int rfo_count(const char *mods_dir);
 /* Groesse der virtuellen Level-3-Ebene. */
 uint64_t rfo_size(void);
 /* Liest ab Level-3-Offset; Bytes hinter dem Ende werden nicht geliefert.

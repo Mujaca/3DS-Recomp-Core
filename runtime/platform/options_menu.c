@@ -36,7 +36,7 @@ static const Txt k_tabs[TAB_N] = {
 enum {
     R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FILTER3, R_PACK, R_AA, R_SMOOTH, R_FPS, R_RENDERER,
     R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
-    R_VOLUME, R_LANG, R_PAD, R_PLAYER,
+    R_VOLUME, R_LANG, R_MODS, R_PAD, R_PLAYER,
     R_ONLINE, R_ROOM, R_NEWROOM, R_SERVER, R_STATE, R_N
 };
 /* Auswahl der Grafikausgabe: nur Windows hat zwei. */
@@ -84,6 +84,8 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"Lautst\u00e4rke des ganzen Spiels", L"Volume of the whole game" } },
     { TAB_GAME, { L"Sprache", L"Language" },
       { L"Gilt ab dem n\u00e4chsten Start", L"Takes effect at the next start" } },
+    { TAB_GAME, { L"Mods", L"Mods" },
+      { L"Aus dem Ordner mods, ab dem n\u00e4chsten Start", L"From the mods folder, from the next start" } },
     { TAB_GAME, { L"Gamepad", L"Gamepad" },
       { L"Immer = auch, wenn das Fenster hinten liegt", L"Always = even while in the background" } },
     { TAB_GAME, { L"Weiterer Spieler", L"Another player" },
@@ -204,8 +206,17 @@ static int row_id(int idx)
     return -1;
 }
 
+static int g_mods_n, g_mods_on, g_mods_want;
+
+void opt_mods(int count, int active)
+{
+    g_mods_n = count;
+    g_mods_on = g_mods_want = active;
+}
+
 static int row_enabled(int id)
 {
+    if (id == R_MODS) return g_mods_n > 0;
     if (id == R_RES || id == R_SMOOTH) return hwp_active();
     if (id == R_PACK && texpack_count() == 0) return 0;
     if (id == R_FILTER || id == R_FILTER3 || id == R_AA || id == R_PACK) return hwp_active() && hw_scale() > 1;
@@ -302,6 +313,11 @@ static void row_value(int id, wchar_t *out, size_t n)
         case R_PIP_ALPHA: swprintf(out, n, L"%d %%", win_pip().opacity); break;
         case R_PIP_AUTO: swprintf(out, n, L"%ls", tr(win_pip().autobig ? &k_on : &k_off)); break;
         case R_VOLUME: swprintf(out, n, L"%d %%", host_audio_volume()); break;
+        case R_MODS:
+            if (g_mods_n == 0) swprintf(out, n, L"%ls", tr(&k_none));
+            else swprintf(out, n, L"%ls%ls", tr(g_mods_want ? &k_on : &k_off),
+                          g_mods_want != g_mods_on ? tr(&k_restart) : L"");
+            break;
         case R_LANG: swprintf(out, n, L"%ls", k_lang[lang_index()].name); break;
         case R_PAD:
             swprintf(out, n, L"%ls", tr(win_gamepad() == 2 ? &k_always : win_gamepad() ? &k_on : &k_off));
@@ -475,6 +491,10 @@ static void row_step(int id, int dir)
             host_audio_set_volume(i < 0 ? 0 : i > 100 ? 100 : i);
             snprintf(v, sizeof(v), "%d", host_audio_volume());
             win_config_set("sound", "volume", v);
+            break;
+        case R_MODS:
+            g_mods_want = !g_mods_want;
+            win_config_set("mods", "enabled", g_mods_want ? "1" : "0");
             break;
         case R_LANG:
             i = (lang_index() + dir + N_LANG) % N_LANG;

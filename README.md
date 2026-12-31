@@ -51,7 +51,8 @@ What the runtime offers to every port:
   relay server
 * HD texture packs in Citra's format, switchable while playing, see
   [`docs/TEXTURE_PACKS.md`](docs/TEXTURE_PACKS.md)
-* mods: replacement files and sandboxed Lua scripts
+* mods: replacement files (also in Citra's and Azahar's folder layout) and
+  sandboxed Lua scripts, see [`docs/MODDING.md`](docs/MODDING.md)
 
 ## Requirements
 

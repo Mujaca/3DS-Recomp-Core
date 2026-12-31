@@ -33,6 +33,7 @@
 #include "gpu.h"
 #include "hle.h"
 #include "titles.h"
+#include "romfs_overlay.h"
 #include "hw_d3d11.h"
 #include "texpack.h"
 #include "hw_upscale.h"
@@ -790,6 +791,7 @@ int main(int argc, char **argv) {
         if (mods_dir == NULL && win_config_get("mods", "dir", ini_dir, sizeof(ini_dir)) && ini_dir[0])
             mods_dir = ini_dir;
         hle_set_mods(on, mods_dir != NULL ? mods_dir : "mods");
+        opt_mods(rfo_count(mods_dir != NULL ? mods_dir : "mods"), on);
         if (on) printf("[port] Mods an: %s\n", mods_dir != NULL ? mods_dir : "mods");
     }
     {

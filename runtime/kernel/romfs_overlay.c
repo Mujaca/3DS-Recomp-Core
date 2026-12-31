@@ -260,6 +260,7 @@ typedef struct {
 
 typedef struct {
     wchar_t *dir;
+    wchar_t *root;           /* Ordner mit romfs/ bzw. fa/, meist dir selbst */
     char name[128];
     int prio;
 } Mod;
@@ -546,6 +547,52 @@ static void read_mod_ini(Mod *m) {
         if (_stricmp(k, "priority") == 0) m->prio = atoi(v);
     }
     fclose(f);
+}
+
+static wchar_t *widen(const char *s);
+
+static int has(const wchar_t *dir, const wchar_t *sub) {
+    wchar_t p[1024];
+    _snwprintf(p, 1024, L"%ls\\%ls", dir, sub);
+    p[1023] = 0;
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* Ordner mit romfs/ oder fa/ in dir oder bis zu drei Ebenen darunter: Mods
+ * fuer Citra und Azahar liegen in load/mods/<Titel-ID>/romfs. malloc oder
+ * NULL. */
+static wchar_t *content_root(const wchar_t *dir, int depth) {
+    wchar_t *r = NULL;
+    WList l;
+    int i;
+    if (has(dir, L"romfs") || has(dir, L"fa")) return _wcsdup(dir);
+    if (depth == 0) return NULL;
+    l = list_dir(dir, 1);
+    for (i = 0; i < l.n && r == NULL; i++) {
+        wchar_t p[1024];
+        _snwprintf(p, 1024, L"%ls\\%ls", dir, l.v[i]);
+        p[1023] = 0;
+        r = content_root(p, depth - 1);
+    }
+    wlist_free(&l);
+    return r;
+}
+
+int rfo_count(const char *mods_dir) {
+    wchar_t *w = widen(mods_dir);
+    WList l = list_dir(w, 1);
+    int i, n = 0;
+    for (i = 0; i < l.n; i++) {
+        wchar_t p[1024], *r;
+        _snwprintf(p, 1024, L"%ls\\%ls", w, l.v[i]);
+        p[1023] = 0;
+        r = content_root(p, 3);
+        n += r != NULL || has(p, L"scripts\\main.lua");
+        free(r);
+    }
+    wlist_free(&l);
+    free(w);
+    return n;
 }
 
 static int mod_cmp(const void *a, const void *b) {
@@ -1111,6 +1158,7 @@ int rfo_init(const char *image_path, uint64_t l3_base, const char *mods_dir) {
         _snwprintf(p, 1024, L"%ls\\%ls", wmods, ml.v[i]);
         p[1023] = 0;
         m->dir = _wcsdup(p);
+        m->root = content_root(p, 3);
         snprintf(m->name, sizeof(m->name), "%s", u8s(U16(ml.v[i], (int)wcslen(ml.v[i])), (int)wcslen(ml.v[i])));
         m->prio = 0;
         read_mod_ini(m);
@@ -1120,14 +1168,18 @@ int rfo_init(const char *image_path, uint64_t l3_base, const char *mods_dir) {
     printf("[mods] %d Mod(s) in %s\n", g.nmods, mods_dir);
     for (i = 0; i < g.nmods; i++) {
         wchar_t p[1024];
+        if (g.mods[i].root == NULL) continue;     /* z. B. nur Skripte oder Texturen */
         printf("[mods]   %s\n", mod_label(i));
-        _snwprintf(p, 1024, L"%ls\\romfs", g.mods[i].dir);
+        if (has(g.mods[i].root, L"code.ips") || has(g.mods[i].root, L"code.bin") || has(g.mods[i].root, L"exefs"))
+            printf("[mods]   %s aendert den Programmcode, dieser Teil wirkt hier nicht\n", mod_label(i));
+        _snwprintf(p, 1024, L"%ls\\romfs", g.mods[i].root);
         p[1023] = 0;
         walk(i, p, comps, 0, apply_romfs_file);
     }
     for (i = 0; i < g.nmods; i++) {
         wchar_t p[1024];
-        _snwprintf(p, 1024, L"%ls\\fa", g.mods[i].dir);
+        if (g.mods[i].root == NULL) continue;
+        _snwprintf(p, 1024, L"%ls\\fa", g.mods[i].root);
         p[1023] = 0;
         walk(i, p, comps, 0, apply_fa_file);
     }
@@ -1207,7 +1259,10 @@ void rfo_shutdown(void) {
         free(g.files[i].fa);
     }
     for (i = 0; i < g.nhost; i++) free(g.host[i].path);
-    for (i = 0; i < g.nmods; i++) free(g.mods[i].dir);
+    for (i = 0; i < g.nmods; i++) {
+        free(g.mods[i].dir);
+        free(g.mods[i].root);
+    }
     for (i = 0; i < g.nmems; i++) free(g.mems[i]);
     free(g.dirs);
     free(g.files);

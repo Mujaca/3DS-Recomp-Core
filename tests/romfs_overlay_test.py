@@ -137,6 +137,10 @@ def main():
     wfile(os.path.join(mods, "b-mod", "mod.ini"), b"[mod]\npriority = 5\n")
     wfile(os.path.join(mods, "b-mod", "romfs", "TOP.BIN"), winner)   # Gross/klein egal
     wfile(os.path.join(mods, "c-mod", "fa", "data", "arc", "test.fa", "txt", "en", "02.xs"), new_entry)
+    citra = os.path.join(mods, "d-citra", "load", "mods", "0004000000123400")
+    wfile(os.path.join(citra, "romfs", "data", "snd", "s2.bin"), citra_s2 := blob(34, 40))
+    wfile(os.path.join(citra, "code.ips"), b"PATCHEOF")
+    wfile(os.path.join(mods, "e-texturen", "HD", "tex1_8x8_0123456789ABCDEF_0.png"), b"x")
     wfile(os.path.join(mods, "c-mod", "fa", "data", "arc", "test.fa", "txt", "fr", "01.xs"), b"x")
     p = subprocess.run(RUN + ["build", PATH(image), "0x1000", PATH(mods), PATH(out)], capture_output=True, text=True)
     print(p.stdout, end="")
@@ -151,6 +155,9 @@ def main():
     expect = dict(files)
     expect["data/snd/s1.bin"] = new_s1
     expect["top.bin"] = winner
+    expect["data/snd/s2.bin"] = citra_s2
+    check("d-citra (priority 0) aendert den Programmcode" in p.stdout and "e-texturen" not in p.stdout,
+          "Citra-Ordner erkannt, Code-Patch gemeldet, reiner Texturordner still")
     expect["neu/tief/n.txt"] = new_file
     ok = True
     for path, data in expect.items():
@@ -166,7 +173,7 @@ def main():
             print("  Inhalt falsch:", path)
             ok = False
     check(ok and len(v.files) == len(expect), "virtuelles Level-3: alle Dateien per Hash, Inhalte korrekt")
-    same = all(v.files[pth][0] == orig.files[pth][0] for pth in ("data/snd/s2.bin", "data/Movie.bin", "empty.bin"))
+    same = all(v.files[pth][0] == orig.files[pth][0] for pth in ("data/Movie.bin", "empty.bin"))
     check(same, "unveraenderte Dateien behalten ihren relativen Datenoffset")
     check(v.data_off % 16 == 0 and all(v.files[pth][0] % 16 == 0 for pth in v.files),
           "Datenoffsets 16-Byte-ausgerichtet")
