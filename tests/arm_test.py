@@ -25,7 +25,7 @@ OUT = os.path.join(ROOT, 'tools', 'out', 'arm')
 MAC = sys.platform == 'darwin' and platform.machine() == 'arm64'
 build.TARGETS['linux-arm64'] = 'aarch64-linux-musl'     # ohne fremde glibc startbar
 R = linux_test.R
-HW = R('gpu/hw_d3d11.c', 'gpu/hw_upscale.c', 'gpu/vk_d3d.c', 'cpu/arm_cpu.c', 'posix/win32.c')
+HW = R('gpu/hw_d3d11.c', 'gpu/hw_upscale.c', 'gpu/texpack.c', 'gpu/png.c', 'gpu/vk_d3d.c', 'cpu/arm_cpu.c', 'posix/win32.c')
 RUN = {
     'vs_selftest': HW, 'lighting_selftest': HW, 'pica_selftest': HW + R('gpu/gpu.c'),
     'y2r_selftest': [], 'framebuffer_selftest': [], 'frame_clock_selftest': R('posix/win32.c'),

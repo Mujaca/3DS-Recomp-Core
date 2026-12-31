@@ -3090,6 +3090,8 @@ enum {
 
 static uint8_t g_language = CFG_LANGUAGE_EN;
 
+int hle_language(void) { return g_language; }
+
 void hle_set_language(int id) {
     if (id >= 1 && id <= 5) g_language = (uint8_t)id;
 }

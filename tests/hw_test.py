@@ -33,6 +33,7 @@ def main():
            os.path.join(ROOT, 'runtime', 'gpu', 'gpu.c'),
            os.path.join(ROOT, 'runtime', 'gpu', 'hw_d3d11.c'),
            os.path.join(ROOT, 'runtime', 'gpu', 'hw_upscale.c'),
+           os.path.join(ROOT, 'runtime', 'gpu', 'texpack.c'), os.path.join(ROOT, 'runtime', 'gpu', 'png.c'),
            os.path.join(ROOT, 'runtime', 'gpu', 'vk_d3d.c'),
            os.path.join(ROOT, 'runtime', 'cpu', 'arm_cpu.c'),
            '-o', EXE,

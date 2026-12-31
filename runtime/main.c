@@ -34,6 +34,7 @@
 #include "hle.h"
 #include "titles.h"
 #include "hw_d3d11.h"
+#include "texpack.h"
 #include "hw_upscale.h"
 #include "hw_present.h"
 #include "logtee.h"
@@ -393,6 +394,8 @@ static void press_apply(HleHidInput *hi, int frame, unsigned guest) {
  *   - <frames>                      nichts druecken
  *   shot <datei.bmp>                Bild
  *   state [was]                     Spielzustand als JSON-Zeile (game_port_state)
+ *   poke <adresse> <wert>           32-Bit-Wert im Gastspeicher setzen (hex, dezimal),
+ *                                   um einen Teststand vorzubereiten
  *   quit
  * Antworten auf "state" und "shot" stehen in <datei>.out, je eine Zeile. */
 static const char *g_live;
@@ -454,6 +457,14 @@ static int live_apply(HleHidInput *hi, int frame) {
         if (!strcmp(w, "quit")) return 0;
         if (!strcmp(w, "state")) {
             live_state(frame, n > 1 ? arg : "");
+            continue;
+        }
+        if (!strcmp(w, "poke") && n == 3) {
+            uint32_t at = (uint32_t)strtoul(arg, NULL, 16), v = (uint32_t)strtoul(keys, NULL, 10);
+            if (at >= 0x00600000u && at < 0x18000000u && (at & 3u) == 0u) {
+                memcpy(gpu_pica_guest_access(g_mem + at, 4, 2, "poke"), &v, 4);
+                printf("[live] poke %08X = %u\n", at, v);
+            }
             continue;
         }
         g_live_left = 1;
@@ -634,6 +645,7 @@ int main(int argc, char **argv) {
     int scale = 0;
     int antialias = -1;       /* -1 = port.ini [display] antialias, Standard an */
     int smooth = -1;          /* -1 = port.ini [display] smooth */
+    int texpack = -1;         /* HD-Texturen: -1 = port.ini [display] texture_pack */
     int texfilter = -1;       /* -1 = port.ini [display] texture_filter */
     int texfilter3 = -1;      /* -1 = port.ini [display] texture_filter_3d */
     int det = 0;
@@ -699,6 +711,8 @@ int main(int argc, char **argv) {
                 scale = 1;
             }
         }
+        else if (strcmp(argv[i], "--texture-pack") == 0) texpack = 1;
+        else if (strcmp(argv[i], "--no-texture-pack") == 0) texpack = 0;
         else if (strcmp(argv[i], "--texture-filter") == 0 && i + 1 < argc) {
             const char *f = argv[++i];
             texfilter = hw_texture_filter_parse(f);
@@ -843,6 +857,18 @@ int main(int argc, char **argv) {
         }
         hw_set_antialias(antialias);
         hw_set_interp(smooth >= 120 ? 3 : smooth >= 60 ? 1 : 0);
+        /* HD-Texturen (texpack.h) aus dem Mod-Ordner; im Testlauf nur auf Wunsch */
+        if (texpack > 0 || (texpack < 0 && !det)) {
+            static char dir[512];
+            char v[16];
+            int k = win_config_get("display", "texture_pack", v, sizeof(v)) && v[0] ? atoi(v) : 1;
+            if (mods_dir == NULL && win_config_get("mods", "dir", dir, sizeof(dir)) && dir[0]) mods_dir = dir;
+            if (texpack_init(mods_dir != NULL ? mods_dir : "mods", hle_language()) > 0) {
+                hw_set_texture_pack(texpack > 0 || k);
+                printf("[texturen] %d Bilder im Mod-Ordner, %s%s\n", texpack_count(),
+                       texpack_on() ? "an" : "aus", hw_scale() > 1 ? "" : " (wirkt erst ab --scale 2)");
+            }
+        }
         hw_texture_filter_sync(det);   /* reproduzierbare hd-Bilder */
         hw_set_texture_filter(texfilter);
         hw_set_texture_filter_3d(texfilter3);
@@ -1082,6 +1108,12 @@ int main(int argc, char **argv) {
             unsigned long long mb = 0;
             hwu_stats(&ready, &mb, &wait);
             printf("[upscale] %d Bilder neu gezeichnet, %llu MB, %d warten\n", ready, mb >> 20, wait);
+        }
+        if (texpack_on()) {
+            int ready = 0, wait = 0;
+            unsigned long long mb = 0;
+            texpack_stats(&ready, &mb, &wait);
+            printf("[texturen] %d Bilder aus dem Paket im Grafikspeicher, %llu MB, %d warten\n", ready, mb >> 20, wait);
         }
         if (hw_interp() > 0) {
             unsigned long long hit = 0, miss = 0;

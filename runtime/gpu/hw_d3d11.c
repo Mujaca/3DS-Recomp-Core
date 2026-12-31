@@ -43,6 +43,7 @@
 #define COBJMACROS
 #include "hw_d3d11.h"
 #include "hw_upscale.h"
+#include "texpack.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -370,7 +371,11 @@ static int g_scale = 1;
  * gebunden. g_filt_state: 0 noch nicht versucht, 1 bereit, -1 fehlgeschlagen. */
 static int g_texfilter = HW_TEXFILTER_NONE;     /* Schrift und Menues */
 static int g_texfilter3 = HW_TEXFILTER_NONE;    /* 3D-Welt */
-#define TF_MODE(ST) ((ST)->world ? g_texfilter3 : g_texfilter)
+/* Ohne Filter, aber mit Texturpaket: PACK nimmt die Bilder des Pakets und
+ * laesst alles andere wie nativ. */
+#define TF_PACK 6
+#define TF_SET(ST) ((ST)->world ? g_texfilter3 : g_texfilter)
+#define TF_MODE(ST) (TF_SET(ST) == HW_TEXFILTER_NONE && texpack_on() ? TF_PACK : TF_SET(ST))
 #define TF_REDRAW(M) ((M) == HW_TEXFILTER_NET || (M) == HW_TEXFILTER_SOFT)
 static int g_filt_state;
 static int g_filt_cb_mode = -1;
@@ -1154,6 +1159,8 @@ static const char *k_hlsl =
     "  uint fl = (rfl >> (2u * unit)) & 3u;\n"
     "  [branch] if ((f_up.x >> unit) & 1u)\n"
     "    return (uint4)round(saturate(ft_net(unit, p, rho, sz, rc, fl)) * 255.0);\n"
+    /* 6: nur Bilder aus einem Texturpaket, der Rest bleibt nativ */
+    "  [branch] if (f_cfg.x == 6u) return sample_unit(unit, uv);\n"
     "  ft_m = (float)c2.z;\n"
     "  float4 r;\n"
     "  [branch] if ((c2.y != 0u && rho * (float)f_cfg.y < 0.99) || f_cfg.x == 1u || f_cfg.x == 5u)\n"
@@ -3112,6 +3119,20 @@ static ID3D11ShaderResourceView *tex_upscaled(HwTexSlot *s, const HwDrawState *s
         s->up_hash = s->hash;
         s->up_list = g_list_serial;
     }
+    if (texpack_on()) {                 /* das Bild aus dem Paket geht vor */
+        int ask = 0;
+        void *p = texpack_find(s->hash, s->fmt, s->w, s->h, &ask);
+        if (p == NULL && ask && g_list_serial - s->up_list >= 6u && s->src != NULL) {
+            unsigned char *px = (unsigned char *)malloc((size_t)s->w * s->h * 4u);
+            if (px != NULL) {
+                hw_tex_decode_rows(s->src, s->fmt, s->w, 0, s->h / 8u, px);
+                texpack_ask(s->hash, s->fmt, s->w, s->h, px);
+                free(px);
+            }
+        }
+        if (p != NULL) return (ID3D11ShaderResourceView *)p;
+    }
+    if (!TF_REDRAW(TF_MODE(st))) return NULL;
     memset(&k, 0, sizeof(k));
     k.hash = s->hash;
     k.fmt = s->fmt; k.w = s->w; k.h = s->h;
@@ -3248,7 +3269,7 @@ static void bind_textures(const HwDrawState *st)
         s->last_use = ++g_tex_clock;
         g_texbind[i] = idx;
         srv[i] = s->srv;
-        if (TF_REDRAW(TF_MODE(st)) && g_scale > 1) g_up_srv[i] = tex_upscaled(s, st, i);
+        if ((TF_REDRAW(TF_MODE(st)) || texpack_on()) && g_scale > 1) g_up_srv[i] = tex_upscaled(s, st, i);
     }
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
 }
@@ -4054,6 +4075,7 @@ static void filt_release(void)
 {
     int i;
     hwu_release();
+    texpack_release();
     for (i = 0; i < 3; i++) g_up_srv[i] = NULL;
     for (i = 0; i < 8; i++)
         if (g_up_cb[i]) { ID3D11Buffer_Release(g_up_cb[i]); g_up_cb[i] = NULL; }
@@ -4922,7 +4944,20 @@ int hw_texture_filter(void) { return g_texfilter; }
 void hw_set_texture_filter_3d(int mode) { set_filter(&g_texfilter3, mode); }
 int hw_texture_filter_3d(void) { return g_texfilter3; }
 
-void hw_texture_filter_sync(int on) { g_filt_sync = on != 0; }
+void hw_texture_filter_sync(int on) { g_filt_sync = on != 0; texpack_sync(on); }
+
+void hw_set_texture_pack(int on)
+{
+    hw_lock_enter();
+    if (on != texpack_on()) {
+        if (g_ready) pend_flush();
+        texpack_enable(on);
+        g_batch_ok = 0;
+        g_spec_cur = NULL;
+    }
+    if (texpack_on() && g_scale > 1 && g_ready) filt_start_compile();
+    hw_lock_leave();
+}
 
 int hw_texture_filter_parse(const char *name)
 {
@@ -7025,6 +7060,12 @@ static void hw_list_begin_l(void) {
     /* Neue Kommandoliste: jede gebundene Textur wird hoechstens einmal per
        Byte-Hash gegen den Gastspeicher geprueft (CPU-Schreibzugriffe). */
     g_list_serial++;
+    if (texpack_on() && g_scale > 1 && g_ready) {
+        int n;
+        pend_flush();                   /* texpack_step kann alte Bilder freigeben */
+        for (n = 0; n < 3; n++) g_up_srv[n] = NULL;
+        texpack_step(g_dev, g_ctx, vkd_active() ? vkd_vram() : 0ull);
+    }
     if ((TF_REDRAW(g_texfilter) || TF_REDRAW(g_texfilter3)) && g_scale > 1 && g_ready &&
         (hwu_set_precompiled(vkd_active() ? vkd_vram() : 0ull),
          hwu_init(g_dev, g_ctx, (void *)g_pfn_d3d_compile))) {

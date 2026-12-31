@@ -66,6 +66,7 @@ void hle_set_deterministic(int on);
 /* Konsolensprache (cfg LanguageBlock: 1 EN, 2 FR, 3 DE, 4 IT, 5 ES), vor
  * hle_init; Standard Englisch. */
 void hle_set_language(int id);
+int hle_language(void);
 int hle_deterministic(void);
 int hle_det_wait_vblank(unsigned timeout_ms);
 void hle_det_release(void);

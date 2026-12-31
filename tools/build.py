@@ -31,7 +31,7 @@ SOURCES = [
     "kernel/hle.c", "kernel/ipc.c", "kernel/svc_online.c", "kernel/svc_title.c", "kernel/titles.c",
     "kernel/fs_archive.c", "kernel/romfs_overlay.c",
     "modding/lua_host.c", "modding/mod_hooks.c",
-    "gpu/gpu.c", "gpu/hw_d3d11.c", "gpu/hw_present.c", "gpu/hw_upscale.c", "gpu/vk_d3d.c", "gpu/imgc.c",
+    "gpu/gpu.c", "gpu/hw_d3d11.c", "gpu/hw_present.c", "gpu/hw_upscale.c", "gpu/texpack.c", "gpu/png.c", "gpu/vk_d3d.c", "gpu/imgc.c",
     "audio/audio_codec.c", "audio/dsp_hle.c", "audio/host_output.c",
     "platform/window.c", "platform/window_win32.c", "platform/options_menu.c", "platform/menu_paint.c", "platform/online.c",
     "platform/logtee.c", "net/uds_net.c", "net/relay.c", "workarounds.c",

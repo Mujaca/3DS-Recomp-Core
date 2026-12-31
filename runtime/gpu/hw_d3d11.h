@@ -340,6 +340,8 @@ int hw_texture_filter_3d(void);
  * zeigt der interne Durchgang ungefiltert. on = 1: der erste gefilterte
  * Durchgang wartet stattdessen (--deterministic, Selbsttest). */
 void hw_texture_filter_sync(int on);
+/* Texturpaket (texpack.h) an/aus, wirkt sofort; erst ab Aufloesung 2x zu sehen. */
+void hw_set_texture_pack(int on);
 /* Zugeschnittene Pixelshader je Zustand in interner Aufloesung (Standard an;
  * aus nur fuer den Selbsttest). Zahlen: vorkommende Zustaende, neu
  * uebersetzt, aus dem Plattencache. */

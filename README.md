@@ -49,6 +49,8 @@ What the runtime offers to every port:
   inset
 * local wireless (`nwm::UDS`) between several windows on one PC or through a
   relay server
+* HD texture packs in Citra's format, switchable while playing, see
+  [`docs/TEXTURE_PACKS.md`](docs/TEXTURE_PACKS.md)
 * mods: replacement files and sandboxed Lua scripts
 
 ## Requirements

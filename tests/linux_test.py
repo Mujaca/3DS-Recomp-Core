@@ -19,7 +19,7 @@ sys.path[:0] = [os.path.join(ROOT, 'tools'), os.path.join(ROOT, 'tests')]
 import build                                                    # noqa: E402
 
 R = lambda *p: [os.path.join(ROOT, 'runtime', *x.split('/')) for x in p]    # noqa: E731
-HW = R('gpu/gpu.c', 'gpu/hw_d3d11.c', 'gpu/hw_upscale.c', 'gpu/vk_d3d.c', 'cpu/arm_cpu.c', 'posix/win32.c')
+HW = R('gpu/gpu.c', 'gpu/hw_d3d11.c', 'gpu/hw_upscale.c', 'gpu/texpack.c', 'gpu/png.c', 'gpu/vk_d3d.c', 'cpu/arm_cpu.c', 'posix/win32.c')
 TESTS = {
     'uds_net_selftest': R('net/uds_net.c', 'net/relay.c', 'posix/win32.c', 'posix/winhttp.c'),
     'frame_clock_selftest': R('posix/win32.c'),

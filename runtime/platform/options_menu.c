@@ -4,6 +4,7 @@
 #include "menu_theme.h"
 #include "window.h"
 #include "hw_d3d11.h"
+#include "texpack.h"
 #include "hw_present.h"
 #include "host_output.h"
 #include "online.h"
@@ -33,7 +34,7 @@ static const Txt k_tabs[TAB_N] = {
 };
 
 enum {
-    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FILTER3, R_AA, R_SMOOTH, R_FPS, R_RENDERER,
+    R_SIZE, R_FULL, R_LAYOUT, R_RES, R_FILTER, R_FILTER3, R_PACK, R_AA, R_SMOOTH, R_FPS, R_RENDERER,
     R_PIP, R_PIP_SIZE, R_PIP_POS, R_PIP_MARGIN, R_PIP_ALPHA, R_PIP_AUTO,
     R_VOLUME, R_LANG, R_PAD, R_PLAYER,
     R_ONLINE, R_ROOM, R_NEWROOM, R_SERVER, R_STATE, R_N
@@ -57,6 +58,8 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
       { L"Neu gezeichnet: klarste Schrift (ab 2x)", L"Redrawn: crispest text (from 2x)" } },
     { TAB_VIEW, { L"Texturen der Welt", L"World textures" },
       { L"Sanft: klare Kanten, Details bleiben", L"Gentle: clean edges, details stay" } },
+    { TAB_VIEW, { L"HD-Texturen", L"HD textures" },
+      { L"Texturpaket aus dem Ordner mods (ab 2x)", L"Texture pack in the mods folder (from 2x)" } },
     { TAB_VIEW, { L"Kantengl\u00e4ttung", L"Anti-aliasing" },
       { L"Glattere 3D-R\u00e4nder; Schrift bleibt scharf", L"Smoother 3D edges; text stays crisp" } },
     { TAB_VIEW, { L"Fl\u00fcssige Bewegung", L"Smooth motion" },
@@ -100,6 +103,7 @@ static const struct { int tab; Txt name, help; } k_rows[R_N] = {
 static const Txt k_on = { L"An", L"On" }, k_off = { L"Aus", L"Off" };
 static const Txt k_always = { L"Immer", L"Always" }, k_start = { L"Starten", L"Start" };
 static const Txt k_net[2] = { { L"Dieser PC", L"This PC" }, { L"Online", L"Online" } };
+static const Txt k_none = { L"Keine da", L"None found" };
 static const Txt k_create = { L"Erzeugen", L"Create" };
 static const Txt k_net_filter = { L"Neu gezeichnet", L"Redrawn" };
 static const Txt k_soft = { L"Sanft", L"Gentle" }, k_linear = { L"Weich", L"Smooth" };
@@ -203,7 +207,8 @@ static int row_id(int idx)
 static int row_enabled(int id)
 {
     if (id == R_RES || id == R_SMOOTH) return hwp_active();
-    if (id == R_FILTER || id == R_FILTER3 || id == R_AA) return hwp_active() && hw_scale() > 1;
+    if (id == R_PACK && texpack_count() == 0) return 0;
+    if (id == R_FILTER || id == R_FILTER3 || id == R_AA || id == R_PACK) return hwp_active() && hw_scale() > 1;
     if (id == R_SIZE) return !win_fullscreen();
     if (id == R_STATE) return 0;
     if (id >= R_PIP_SIZE && id <= R_PIP_AUTO) return win_layout() == WIN_LAYOUT_PIP;
@@ -276,6 +281,7 @@ static void row_value(int id, wchar_t *out, size_t n)
                                    : tr(f == HW_TEXFILTER_NET ? &k_net_filter : &k_soft));
             break;
         }
+        case R_PACK: swprintf(out, n, L"%ls", tr(texpack_count() == 0 ? &k_none : texpack_on() ? &k_on : &k_off)); break;
         case R_AA: swprintf(out, n, L"%ls", tr(hw_antialias() ? &k_on : &k_off)); break;
         case R_SMOOTH:
             if (hw_interp() == 0) swprintf(out, n, L"%ls", tr(&k_off));
@@ -435,6 +441,10 @@ static void row_step(int id, int dir)
             win_config_set("display", "texture_filter_3d", hw_texture_filter_name(f[i]));
             break;
         }
+        case R_PACK:
+            hw_set_texture_pack(!texpack_on());
+            win_config_set("display", "texture_pack", texpack_on() ? "1" : "0");
+            break;
         case R_AA:
             hw_set_antialias(!hw_antialias());
             win_config_set("display", "antialias", hw_antialias() ? "1" : "0");
@@ -796,7 +806,7 @@ const uint8_t *opt_image(unsigned *serial)
         n += snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d ", win_pip().size,
                       win_pip().pos, win_pip().margin, win_pip().opacity, win_pip().autobig);
         snprintf(key + n, sizeof(key) - (size_t)n, "%d %d %d %d %d %d %d %d %d %d", w, h,
-                 win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter() * 8 + hw_texture_filter_3d(),
+                 win_fullscreen(), win_layout(), hw_scale(), hw_texture_filter() * 16 + hw_texture_filter_3d() * 2 + texpack_on(),
                  want_vulkan() * 32 + hw_antialias() * 16 + win_fps_overlay() * 8 + hw_interp(), host_audio_volume(), g_lang, win_gamepad());
         if (g_tab == TAB_ONLINE) {
             int members = 0, s = online_relay() != NULL ? (int)relay_state(online_relay(), NULL, &members) : 0;

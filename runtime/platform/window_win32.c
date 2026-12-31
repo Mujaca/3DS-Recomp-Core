@@ -333,7 +333,10 @@ void *host_create(const char *title, int placed, int x, int y, int cw, int ch, i
                       NULL, NULL, GetModuleHandleA(NULL), NULL);
     if (h == NULL) return NULL;
     p->hwnd = h;
-    if (no_activate) ShowWindow(h, SW_SHOWNOACTIVATE);
+    if (no_activate) {          /* Testlauf: niemanden stoeren, hinter alle Fenster */
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     return h;
 }
 

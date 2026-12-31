@@ -57,6 +57,9 @@ void hw_set_interp(int n) { (void)n; }
 int hw_texture_filter(void) { return HW_TEXFILTER_NET; }
 int hw_texture_filter_3d(void) { return HW_TEXFILTER_SOFT; }
 void hw_set_texture_filter(int m) { (void)m; }
+void hw_set_texture_pack(int on) { (void)on; }
+int texpack_count(void) { return 8000; }
+int texpack_on(void) { return 1; }
 void hw_set_texture_filter_3d(int m) { (void)m; }
 const char *hw_texture_filter_name(int m) { (void)m; return ""; }
 int host_audio_volume(void) { return 80; }
