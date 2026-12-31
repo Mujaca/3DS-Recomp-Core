@@ -74,7 +74,8 @@ icon (48x48 in the dump) is also redrawn for the large sizes in Explorer.
 A game folder contains
 
 * `game.json`: `product_code`, `title`, `username` (console name, at most 10
-  characters)
+  characters), optional `language_option: false` for a cartridge with only one
+  language (no language choice in the options menu)
 * `seeds.txt` (optional): function addresses the scanner does not find
 * `menu.json` (optional): look of the options menu, see
   [`docs/MENU.md`](docs/MENU.md)

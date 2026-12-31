@@ -233,7 +233,8 @@ static void overlay_options(void) {
     if (img != NULL && (g_rgb_skip & 2) == 0) mp_blend_rgb(g_rgb, FB_W, FB_H, BOT_X, BOT_Y);
 }
 
-/* Spielsprache: port.ini [system] language, sonst die Windows-Sprache,
+/* Spielsprache: port.ini [system] language (nur mit Auswahl im Optionsmenue,
+ * game.json language_option), sonst die Windows-Sprache,
  * soweit das Spiel sie kennt. Testlaeufe bleiben bei Englisch. */
 static int choose_language(int det) {
     static const struct { const char *ini; int id, win; } k[] = {
@@ -245,7 +246,7 @@ static int choose_language(int det) {
     size_t i;
     if (e != NULL && *e) snprintf(v, sizeof(v), "%s", e);
     else if (det) return 1;
-    else win_config_get("system", "language", v, sizeof(v));
+    else if (GAME_LANGUAGE_OPTION) win_config_get("system", "language", v, sizeof(v));
     for (i = 0; i < sizeof(k) / sizeof(k[0]); i++)
         if (_stricmp(v, k[i].ini) == 0) return k[i].id;
     for (i = 0; i < sizeof(k) / sizeof(k[0]); i++)
