@@ -67,7 +67,8 @@ The C compiler comes with `ziglang`.
 A game folder contains
 
 * `game.json`: `product_code`, `title`, `username` (console name, at most 10
-  characters)
+  characters), optional `language_option: false` for a cartridge with only one
+  language (no language choice in the options menu)
 * `seeds.txt` (optional): function addresses the scanner does not find
 * `port/*.c` (optional): code for this game only, interface in
   [`runtime/game_port.h`](runtime/game_port.h)

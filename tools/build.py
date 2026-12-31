@@ -229,6 +229,8 @@ def main():
     cfg = os.path.join(build, "game_config_gen.h")
     text = "#define GAME_TITLE %s\n#define GAME_USERNAME %s\n" % (
         c_string(game["title"]), c_string(game["username"]))
+    if not game.get("language_option", True):
+        text += "#define GAME_LANGUAGE_OPTION 0\n"
     if os.path.isdir(os.path.join(game_dir, "port")):
         text += "#define GAME_PORT 1\n"
     with open(cfg, "w", encoding="ascii") as f:

@@ -6,6 +6,7 @@
 #include "hw_present.h"
 #include "host_output.h"
 #include "online.h"
+#include "../game_config.h"
 
 #include <windows.h>
 #include <stdio.h>
@@ -155,11 +156,17 @@ static float btn_alpha(void)
 
 int opt_is_open(void) { return g_open; }
 
+static int row_in_tab(int id)
+{
+    if (id == R_LANG && !GAME_LANGUAGE_OPTION) return 0;
+    return k_rows[id].tab == g_tab;
+}
+
 static int row_count(void)
 {
     int i, n = 0;
     if (g_tab == TAB_KEYS) return win_keymap_count();
-    for (i = 0; i < R_N; i++) n += k_rows[i].tab == g_tab;
+    for (i = 0; i < R_N; i++) n += row_in_tab(i);
     return n;
 }
 
@@ -167,7 +174,7 @@ static int row_id(int idx)
 {
     int i;
     for (i = 0; i < R_N; i++)
-        if (k_rows[i].tab == g_tab && idx-- == 0) return i;
+        if (row_in_tab(i) && idx-- == 0) return i;
     return -1;
 }
 

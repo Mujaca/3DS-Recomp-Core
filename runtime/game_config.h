@@ -8,4 +8,7 @@
 #ifndef GAME_USERNAME          /* Konsolen-Benutzername, hoechstens 10 Zeichen */
 #define GAME_USERNAME "PLAYER"
 #endif
+#ifndef GAME_LANGUAGE_OPTION   /* 0: das Modul hat nur eine Sprache, keine Auswahl im Optionsmenue */
+#define GAME_LANGUAGE_OPTION 1
+#endif
 #endif
