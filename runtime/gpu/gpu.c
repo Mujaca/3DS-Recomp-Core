@@ -5657,7 +5657,9 @@ static void ip_pass_end(void)
 
 static uint32_t ip_key(uint32_t nv, uint32_t nu, int indexed)
 {
-    static const uint16_t regs[] = { 0x2BA, 0x4F, 0x41, 0x43, 0x68, 0x80, 0x100, 0x101, 0x107,
+    /* 0x40: Umrisse sind dasselbe Modell, etwas aufgeblasen und mit der
+       anderen Seite nach vorn; ohne das tauschten beide die Plaetze. */
+    static const uint16_t regs[] = { 0x2BA, 0x4F, 0x40, 0x41, 0x43, 0x68, 0x80, 0x100, 0x101, 0x107,
                                      0x11D, 0x11E };
     static const uint16_t tex[3][2] = { { 0x82, 0x85 }, { 0x92, 0x95 }, { 0x9A, 0x9D } };
     uint32_t h = nv * 2654435761u ^ nu * 0x9E3779B1u ^ (uint32_t)indexed;

@@ -5764,6 +5764,12 @@ static int hw_triangles_impl(const HwVertex *v, int n) {
     for (i = 0; i < n; i++) {
         if (v[i].pos[3] == 0.0f) return 0;
     }
+    /* Randdreiecke der Zwischenbilder kommen am Ende des Batches. Zaehlt die
+       Reihenfolge, darf danach nichts mehr in denselben Batch: sonst lag eine
+       Abdunklung, die ueber den Rand ragt, ueber dem Fenster davor. */
+    if (g_midx_n > 0 && v[0].prev[3] != HW_MID_SKIP &&
+        (!g_state.depth_test || !g_state.depth_write || pica_shader_blend(&g_state)))
+        pend_flush();
     {
         /* Beruehrte Zeilen wie cov_setup (Viewport-Abbildung), mit einer
            Zeile Rand; nicht endliche Werte -> ganzes Ziel. */
