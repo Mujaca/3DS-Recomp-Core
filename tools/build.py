@@ -2,6 +2,10 @@
 
   python tools/build.py --game <spielordner>            # alles, was sich geaendert hat
   python tools/build.py --game <spielordner> --no-gen   # nur Runtime und Linken
+  python tools/build.py --game <spielordner> --dlc dlc.cia --textures paket.zip
+
+DLC und HD-Texturen sind freiwillig (extras.py): was angegeben ist oder schon im
+Spielordner bzw. in mods/ liegt, ist danach im Spiel an.
 
 Voraussetzung: tools/prepare.py. Schritte:
  1. recomp gen    out/exefs/code_decomp.bin -> build/gen_boot.c
@@ -20,6 +24,8 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+
+import extras
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
@@ -271,6 +277,7 @@ def main():
     ap.add_argument("--target", choices=sorted(TARGETS), default={"nt": "windows"}.get(os.name, "macos" if sys.platform == "darwin" else "linux"),
                     help="z. B. linux: baut <spielordner>/out/port (geht von jedem System aus)")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 4) - 2)))
+    extras.add_args(ap)
     a = ap.parse_args()
     t0 = time.time()
     game_dir = os.path.abspath(a.game)
@@ -281,6 +288,9 @@ def main():
         os.path.join(build, "obj" if a.target == "windows" else "obj-" + a.target)
     os.makedirs(obj_dir, exist_ok=True)
     gen_c = os.path.join(build, "gen_boot.c")
+    if not os.path.exists(os.path.join(game_dir, "out", "segments.json")):
+        raise SystemExit("FEHLER: zuerst tools/prepare.py ausfuehren")
+    extras.apply(game_dir, a)           # vor dem langen Teil: ein falscher Pfad faellt sofort auf
 
     if not a.no_gen and (generate(game_dir, gen_c) or not os.path.isdir(gen_dir)):
         split(gen_c, gen_dir)

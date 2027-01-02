@@ -1,9 +1,12 @@
 # Texturpakete (HD-Texturen)
 
-Pakete im Citra-Format werden ohne Umwandlung gelesen. Entpacken in den Ordner
-`mods` neben `game.json` (Unterordner beliebig), im Optionsmenue unter *Anzeige*
-die *Aufloesung* auf mindestens 2x stellen. *HD-Texturen* schaltet das Paket im
-laufenden Spiel an und aus; gibt es kein Paket, steht dort "Keine da".
+Pakete im Citra-Format werden ohne Umwandlung gelesen. Entweder selbst in den
+Ordner `mods` neben `game.json` entpacken (Unterordner beliebig) oder
+`--textures <ordner oder .zip>` an `tools/build.py` bzw. `tools/extras.py`.
+Liegt ein Paket da, ist es an. Beim ersten Start damit stellt das Spiel die
+*Aufloesung* auf 2x, wenn sie darunter steht, denn vorher ist nichts zu sehen.
+*HD-Texturen* im Optionsmenue unter *Anzeige* schaltet im laufenden Spiel an und
+aus; gibt es kein Paket, steht dort "Keine da".
 
 Startoptionen fuer Tests: `--texture-pack`, `--no-texture-pack`,
 `--mods-dir <ordner>`. In `port.ini`: `[display] texture_pack = 0|1`,
@@ -49,4 +52,5 @@ eingestellte Filter. Das Spiel selbst sieht nie etwas davon.
 PNG: 8 und 16 Bit je Kanal, alle Farbarten, kein Interlace. Test:
 `tests/texpack_test.py` (auch mit defekten Dateien).
 
-Texturpakete enthalten bearbeitete Bilder aus dem Spiel: nicht in ein Repo legen.
+Texturpakete enthalten bearbeitete Bilder aus dem Spiel und sind die Arbeit
+anderer: nicht in ein Repo legen, nicht mitliefern, nur auf die Quelle verweisen.

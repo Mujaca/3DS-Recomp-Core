@@ -88,11 +88,25 @@ A game folder contains
 
 ```powershell
 python tools/prepare.py --game <game folder>   # extract your dump
-python tools/titles.py --game <game folder>    # optional: add your decrypted DLC
 python tools/build.py --game <game folder>     # recompile + compile -> out/port.exe
 python tools/build.py --game <game folder> --target linux    # -> out/port
 python tools/build.py --game <game folder> --target macos    # -> out/port-mac
 ```
+
+Two optional inputs, used when they are there and skipped when they are not:
+
+```powershell
+python tools/build.py --game <game folder> --dlc <file or folder> --textures <folder or .zip>
+```
+
+* `--dlc`: your own decrypted DLC (`.cia`, `.cxi`, `.cfa`, `.app`). Files lying in
+  the game folder are found without it.
+* `--textures`: an HD texture pack in Citra's format, copied to `mods/`. Packs
+  already in `mods/` are found without it. Packs are other people's work: link
+  to them, do not redistribute them.
+
+Neither is part of the program, so `python tools/extras.py` with the same options
+adds them later without a rebuild.
 
 The first build takes a few minutes. `out/` and `build/` in the game folder
 contain game data or code generated from it: do not share them, and keep them

@@ -9,6 +9,8 @@ Liest alle .cxi, .cfa, .app und .cia im Spielordner und legt an
 Eine noch verschluesselte .cia liefert nur die Liste der Inhalte; die Inhalte
 kommen dann aus den .cxi-Dateien daneben. Alles wird anhand der Pruefsummen im
 NCCH geprueft. Schluessel verwendet das Werkzeug nicht.
+
+tools/build.py macht das ueber tools/extras.py von selbst mit.
 """
 import argparse
 import hashlib
@@ -21,6 +23,7 @@ import sys
 
 MEDIA = 0x200
 DLC, UPDATE = 0x0004008C, 0x0004000E
+EXTS = (".cia", ".cxi", ".cfa", ".app")
 
 
 def sha(b):
@@ -91,14 +94,17 @@ def read_cia(b):
     return title, version, kind, infos, datas
 
 
-def collect(folder, say=print):
+def candidates(folder):
+    return [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if os.path.splitext(n)[1].lower() in EXTS]
+
+
+def collect(files, say=print):
     """{titel: {"version", "type", "infos": {index: (typ, id, groesse)}, "data": {index: bytes}}}"""
     titles, loose, bad = {}, [], 0
-    for n in sorted(os.listdir(folder)):
+    for p in files:
+        n = os.path.basename(p)
         ext = os.path.splitext(n)[1].lower()
-        if ext not in (".cia", ".cxi", ".cfa", ".app"):
-            continue
-        with open(os.path.join(folder, n), "rb") as f:
+        with open(p, "rb") as f:
             b = f.read()
         if ext != ".cia":
             err = check_ncch(b)
@@ -134,9 +140,9 @@ def collect(folder, say=print):
     return titles, bad
 
 
-def install(folder, out, game_id, say=print):
-    """Schreibt out/titles neu; liefert die Zahl der Fehler."""
-    titles, bad = collect(folder, say)
+def install(files, out, game_id, say=print):
+    """Schreibt out/titles neu; liefert (Zahl der Fehler, geschrieben?)."""
+    titles, bad = collect(files, say)
     dst = os.path.join(out, "titles")
     tmp = dst + ".neu"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -168,12 +174,21 @@ def install(folder, out, game_id, say=print):
             say("kein DLC gefunden")
         else:
             say("kein DLC gefunden, out/titles bleibt wie es ist")
-        return bad
+        return bad, False
     with open(os.path.join(tmp, "index.txt"), "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
-    shutil.rmtree(dst, ignore_errors=True)
-    os.replace(tmp, dst)
-    return bad
+    old = dst + ".alt"
+    shutil.rmtree(old, ignore_errors=True)
+    try:                    # erst beiseite: laeuft das Spiel, bleibt das alte DLC ganz
+        if os.path.exists(dst):
+            os.replace(dst, old)
+        os.replace(tmp, dst)
+    except PermissionError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        say("FEHLER out/titles ist in Benutzung; bitte das Spiel beenden")
+        return bad + 1, False
+    shutil.rmtree(old, ignore_errors=True)
+    return bad, True
 
 
 def main():
@@ -186,7 +201,7 @@ def main():
         raise SystemExit("FEHLER: erst tools/prepare.py laufen lassen")
     with open(seg, encoding="utf-8") as f:
         game_id = int(json.load(f)["title_id"], 16)
-    return 1 if install(a.game, out, game_id) else 0
+    return 1 if install(candidates(a.game), out, game_id)[0] else 0
 
 
 if __name__ == "__main__":

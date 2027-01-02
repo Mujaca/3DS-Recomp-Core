@@ -68,7 +68,8 @@ Antwort ueberschreibt sie nicht.
   `.cia`, `.cxi`, `.cfa` und `.app` im Spielordner und legt sie nach
   `out/titles`. Eine verschluesselte `.cia` neben den entschluesselten `.cxi`
   liefert Version und Liste der Inhalte. Ohne `out/titles` ist nichts
-  installiert; `--titles none` blendet beim Start alles aus.
+  installiert (`tools/build.py` ruft es bei jedem Bau mit auf, `--dlc <pfad>` fuer
+  andere Orte); `--titles none` blendet beim Start alles aus.
 
   Updates (`0004000E...`) nimmt das Werkzeug nicht an: sie ersetzen Code, und der
   muesste mit uebersetzt werden.

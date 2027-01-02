@@ -459,6 +459,10 @@ static void row_step(int id, int dir)
         }
         case R_PACK:
             hw_set_texture_pack(!texpack_on());
+            if (texpack_on() && hw_scale() < 2) {   /* darunter nicht zu sehen */
+                hwp_set_scale(2);
+                win_config_set("display", "scale", "2");
+            }
             win_config_set("display", "texture_pack", texpack_on() ? "1" : "0");
             break;
         case R_AA:

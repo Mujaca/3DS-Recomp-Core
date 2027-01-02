@@ -867,6 +867,15 @@ int main(int argc, char **argv) {
             if (mods_dir == NULL && win_config_get("mods", "dir", dir, sizeof(dir)) && dir[0]) mods_dir = dir;
             if (texpack_init(mods_dir != NULL ? mods_dir : "mods", hle_language()) > 0) {
                 hw_set_texture_pack(texpack > 0 || k);
+                /* Beim ersten Mal mit Paket (noch keine Zeile texture_pack)
+                   sichtbar machen: unter 2x zeigt es nichts. Danach gilt,
+                   was im Menue steht. */
+                if (texpack < 0 && hw_scale() < 2 && win_config_scale() < 2 &&
+                    !(win_config_get("display", "texture_pack", v, sizeof(v)) && v[0])) {
+                    hw_set_scale(2);
+                    win_config_set("display", "scale", "2");
+                    win_config_set("display", "texture_pack", "1");
+                }
                 printf("[texturen] %d Bilder im Mod-Ordner, %s%s\n", texpack_count(),
                        texpack_on() ? "an" : "aus", hw_scale() > 1 ? "" : " (wirkt erst ab --scale 2)");
             }

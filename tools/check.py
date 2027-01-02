@@ -21,7 +21,7 @@ TESTS = [
     ["tests/trace_test.py"], ["tests/scan_test.py"], ["tests/uds_net_test.py"], ["tests/upscale_test.py"], ["tests/texpack_test.py"],
     ["tests/icon_test.py"], ["tests/menu_test.py"],
     ["tools/vk_shaders.py", "--check"], ["tests/hw_test.py", "--vulkan"], ["tests/linux_test.py"],
-    ["tests/arm_test.py"], ["tests/service_test.py"],
+    ["tests/arm_test.py"], ["tests/service_test.py"], ["tests/extras_test.py"],
 ]
 
 

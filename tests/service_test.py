@@ -75,7 +75,7 @@ def check_import(tmp):
             with open(os.path.join(d, n.replace('__', '.')), 'wb') as f:
                 f.write(b)
         said = []
-        errors = titles.install(d, os.path.join(d, 'out'), GAME, said.append)
+        errors = titles.install(titles.candidates(d), os.path.join(d, 'out'), GAME, said.append)[0]
         idx = os.path.join(d, 'out', 'titles', 'index.txt')
         got = open(idx).read().count('inhalt') if os.path.exists(idx) else 0
         if (errors, got) != want:
